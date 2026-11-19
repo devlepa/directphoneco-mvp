@@ -16,7 +16,8 @@
     "test": "node --import tsx --test --test-isolation=none src/features/advisor/advisor.test.ts src/features/advisor/recommendation-record.test.ts scripts/sync-catalog-inventory.test.mjs"
   },
   "dependencies": {
-    "next": "16.4.1",
+    "@openai/codex": "^0.170.0",
+    "next": "^16.4.6",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "zod": "^4.6.7"
