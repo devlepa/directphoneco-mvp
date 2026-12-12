@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 import { ResultView } from "@/components/comparison/result-view";
 
 export const metadata: Metadata = {
@@ -10,7 +11,15 @@ export const metadata: Metadata = {
 export default function ResultPage() {
   return (
     <main className="hero-grid flex-1">
-      <ResultView />
+      <Suspense
+        fallback={
+          <div className="mx-auto w-full max-w-6xl px-5 py-16 sm:px-8">
+            <div className="h-[38rem] animate-pulse rounded-[2rem] bg-white/70" />
+          </div>
+        }
+      >
+        <ResultView />
+      </Suspense>
     </main>
   );
 }

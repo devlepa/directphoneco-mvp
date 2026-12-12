@@ -1,75 +1,98 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { CustomerProfile } from "@/domain/customer-profile";
+import { isStrictIPhoneUpgrade } from "@/domain/iphone-model";
 import type { Product } from "@/domain/product";
-import { buildProductCatalog } from "@/data/device-catalog";
+import {
+  RECOMMENDATION_ROUTES,
+  type RecommendationRoute,
+} from "@/domain/recommendation";
 import type { AdvisorCatalogs, AdvisorInput } from "./advisor.types";
-import { advisorInputSchema } from "./advisor.schema";
+import { advisorCatalogs } from "./advisor.catalogs";
+import { advisorInputSchema, productSchema } from "./advisor.schema";
 import { generateRecommendation } from "./advisor.service";
 
-const products: Product[] = [
-  {
-    id: "new-test",
-    model: "iPhone nuevo de prueba",
+function usedProduct(overrides: Partial<Product> = {}): Product {
+  return {
+    id: "used-13",
+    sku: "DP-13-128",
+    model: "iPhone 13",
+    generation: 13,
+    storageGb: 128,
+    condition: "USED",
+    range: "LOW",
+    priceCop: 1_100_000,
+    priceValidated: true,
+    catalogApproved: true,
+    availability: "ILLUSTRATIVE",
+    comparisonUnits: 2,
+    warrantyMonths: 3,
+    warrantyStatus: "PROJECTED",
+    grade: "AB+",
+    batteryHealth: null,
+    batteryStatus: "NOT_AVAILABLE",
+    technicalStatus: "PENDING",
+    imeiStatus: "PENDING",
+    componentsStatus: "PENDING",
+    cameraMegapixels: 12,
+    displayRefreshHz: 60,
+    source: { label: "Catálogo definitivo" },
+    ...overrides,
+  };
+}
+
+function newProduct(overrides: Partial<Product> = {}): Product {
+  return {
+    id: "new-16",
+    model: "iPhone 16",
+    generation: 16,
     storageGb: 128,
     condition: "NEW",
-    priceCop: 3_000_000,
-    warrantyDays: 365,
-    imeiVerified: true,
-    componentsChecked: [],
-    stock: 1,
-    available: true,
-    isTestData: true,
-  },
-  {
-    id: "used-test",
-    model: "iPhone usado de prueba",
-    storageGb: 128,
-    condition: "CERTIFIED_USED",
-    priceCop: 1_500_000,
-    batteryHealth: 90,
-    warrantyDays: 90,
-    imeiVerified: true,
-    componentsChecked: ["pantalla", "cámaras"],
-    stock: 1,
-    available: true,
-    isTestData: true,
-  },
-  {
-    id: "unavailable-test",
-    model: "iPhone no disponible",
-    storageGb: 128,
-    condition: "CERTIFIED_USED",
-    priceCop: 500_000,
-    batteryHealth: 95,
-    warrantyDays: 90,
-    imeiVerified: true,
-    componentsChecked: ["pantalla"],
-    stock: 0,
-    available: false,
-    isTestData: true,
-  },
-];
+    range: "MEDIUM",
+    priceCop: 2_800_000,
+    priceValidated: true,
+    catalogApproved: true,
+    availability: "AVAILABLE",
+    warrantyMonths: 12,
+    warrantyStatus: "CONFIRMED",
+    technicalStatus: "VERIFIED",
+    imeiStatus: "VERIFIED",
+    componentsStatus: "VERIFIED",
+    cameraMegapixels: 48,
+    displayRefreshHz: 60,
+    source: { label: "Oferta validada" },
+    ...overrides,
+  };
+}
 
 const catalogs: AdvisorCatalogs = {
-  products,
+  catalogVersion: "catalog-test-v1",
+  usedProducts: [usedProduct()],
+  newProducts: [newProduct()],
   repairOptions: [
     {
-      id: "battery-test",
-      label: "Batería de prueba",
+      id: "repair-battery",
+      label: "Cambio de batería",
       failureCategory: "BATTERY",
-      estimatedCostCop: 200_000,
+      estimatedCostCop: 220_000,
+      priceValidated: true,
+      catalogApproved: true,
       requiresDiagnosis: true,
-      isTestData: true,
+      source: { label: "Tabla de reparación" },
     },
   ],
   tradeInValues: [
     {
+      id: "trade-12-128",
       model: "iPhone 12",
       storageGb: 128,
-      estimatedValueCop: 900_000,
+      estimatedValueCop: 800_000,
+      priceValidated: true,
+      catalogApproved: true,
       requiresInspection: true,
-      isTestData: true,
+      eligibleFunctionalities: ["FUNCTIONAL", "PARTIAL"],
+      eligibleOverallConditions: ["GOOD", "FAIR"],
+      source: { label: "Tabla de retoma" },
     },
   ],
 };
@@ -78,9 +101,9 @@ function profile(overrides: Partial<CustomerProfile> = {}): CustomerProfile {
   return {
     sessionId: "session-test-001",
     objective: "BUY",
-    budgetCop: 3_500_000,
+    budgetCop: 2_000_000,
     primaryUse: "STUDY",
-    acceptsCertifiedUsed: true,
+    conditionPreference: "EITHER",
     priority: "PRICE",
     urgency: "THIS_MONTH",
     ...overrides,
@@ -96,366 +119,728 @@ const currentDevice: NonNullable<AdvisorInput["currentDevice"]> = {
   bodyCondition: "WORN",
   knownFailures: ["BATTERY"],
   previousRepairs: false,
+  functionality: "FUNCTIONAL",
+  overallCondition: "FAIR",
   requiresTechnicalInspection: true,
 };
 
-test("recomienda nuevo cuando el cliente no acepta usados", () => {
-  const result = generateRecommendation(
-    { profile: profile({ acceptsCertifiedUsed: false, priority: "WARRANTY" }) },
-    catalogs,
-  );
+const iPhone16BatteryDevice: NonNullable<AdvisorInput["currentDevice"]> = {
+  ...currentDevice,
+  model: "iPhone 16",
+  storageGb: 128,
+  batteryHealth: 78,
+  knownFailures: ["BATTERY"],
+  screenCondition: "GOOD",
+  cameraCondition: "GOOD",
+  bodyCondition: "GOOD",
+  functionality: "FUNCTIONAL",
+  overallCondition: "FAIR",
+};
 
-  assert.equal(result.primaryOption, "NEW");
+function comparison(
+  result: ReturnType<typeof generateRecommendation>,
+  route: RecommendationRoute,
+) {
+  return result.comparisons.find((item) => item.route === route)!;
+}
+
+test("RF-16: devuelve exactamente las cuatro rutas en orden estable", () => {
+  const result = generateRecommendation({ profile: profile() }, catalogs);
+
+  assert.equal(result.comparisons.length, 4);
+  assert.deepEqual(
+    result.comparisons.map((item) => item.route),
+    RECOMMENDATION_ROUTES,
+  );
+  assert.deepEqual(result.priorityOrder, [
+    "BUY_USED",
+    "REPAIR",
+    "TRADE_IN",
+    "BUY_NEW",
+  ]);
 });
 
-test("recomienda usado certificado con presupuesto limitado", () => {
-  const result = generateRecommendation(
-    { profile: profile({ budgetCop: 1_800_000 }) },
-    catalogs,
-  );
+test("RF-16: elige un usado aprobado compatible con el presupuesto", () => {
+  const result = generateRecommendation({ profile: profile() }, catalogs);
+  const used = comparison(result, "BUY_USED");
 
-  assert.equal(result.primaryOption, "CERTIFIED_USED");
-  assert.equal(result.productId, "used-test");
+  assert.equal(result.primaryRoute, "BUY_USED");
+  assert.equal(used.productId, "used-13");
+  assert.equal(used.priceCop, 1_100_000);
+  assert.equal(used.priceType, "CATALOG");
+  assert.equal(used.status, "CONDITIONAL");
 });
 
-test("prioriza una reparación menor cuando ese es el objetivo", () => {
+test("RF-16: prioriza nuevo con garantía cuando existe oferta validada", () => {
   const result = generateRecommendation(
     {
       profile: profile({
-        objective: "REPAIR",
-        budgetCop: 700_000,
-        priority: "LONGEVITY",
+        budgetCop: 3_000_000,
+        conditionPreference: "NEW",
+        priority: "WARRANTY",
       }),
-      currentDevice,
     },
     catalogs,
   );
 
-  assert.equal(result.primaryOption, "REPAIR");
-  assert.equal(result.estimatedNetCostCop, 200_000);
-  assert.equal(result.requiresHumanReview, true);
+  assert.equal(result.requestedRoute, "BUY_NEW");
+  assert.equal(result.primaryRoute, "BUY_NEW");
+  assert.equal(comparison(result, "BUY_NEW").status, "RECOMMENDED");
 });
 
-test("prioriza la retoma cuando reduce el desembolso dentro del presupuesto", () => {
+test("RF-16: reparación usa únicamente una tarifa aprobada y exige diagnóstico", () => {
+  const result = generateRecommendation(
+    {
+      profile: profile({ objective: "REPAIR", budgetCop: 700_000 }),
+      currentDevice,
+    },
+    catalogs,
+  );
+  const repair = comparison(result, "REPAIR");
+
+  assert.equal(result.primaryRoute, "REPAIR");
+  assert.equal(repair.status, "CONDITIONAL");
+  assert.equal(repair.priceCop, 220_000);
+  assert.equal(repair.priceType, "ESTIMATE");
+  assert.equal(repair.requiresHumanReview, true);
+});
+
+test("RF-16: reparación sin tarifa legítima conserva precio pendiente", () => {
+  const result = generateRecommendation(
+    {
+      profile: profile({ objective: "REPAIR" }),
+      currentDevice: { ...currentDevice, knownFailures: ["SCREEN"] },
+    },
+    { ...catalogs, repairOptions: [] },
+  );
+  const repair = comparison(result, "REPAIR");
+
+  assert.equal(repair.status, "NOT_EVALUABLE");
+  assert.equal(repair.priceCop, null);
+  assert.equal(repair.priceType, "PENDING");
+  assert.ok(repair.pendingData.some((item) => item.includes("SCREEN")));
+});
+
+test("RF-16: retoma conserva el valor fuente y calcula la diferencia del reemplazo", () => {
   const result = generateRecommendation(
     {
       profile: profile({
         objective: "TRADE_IN",
-        budgetCop: 1_000_000,
-        priority: "PRICE",
+        budgetCop: 500_000,
+        conditionPreference: "NEW",
       }),
       currentDevice,
     },
     catalogs,
   );
+  const tradeIn = comparison(result, "TRADE_IN");
 
-  assert.equal(result.primaryOption, "TRADE_IN");
-  assert.ok(result.estimatedTradeInCop > 0);
-  assert.equal(result.requiresHumanReview, true);
+  assert.equal(result.primaryRoute, "TRADE_IN");
+  assert.equal(tradeIn.productId, "used-13");
+  assert.equal(tradeIn.model, "iPhone 13");
+  assert.equal(tradeIn.priceCop, 300_000);
+  assert.equal(tradeIn.priceType, "ESTIMATE");
+  assert.equal(tradeIn.requiresHumanReview, true);
+  assert.ok(
+    tradeIn.reasons.some(
+      (reason) => reason.includes("800.000") && reason.includes("300.000"),
+    ),
+  );
 });
 
-test("no considera productos que no están disponibles", () => {
+test("RF-16: retoma no genera devolución cuando el equipo entregado vale más", () => {
   const result = generateRecommendation(
-    { profile: profile({ budgetCop: 600_000 }) },
+    {
+      profile: profile({
+        objective: "TRADE_IN",
+        budgetCop: 500_000,
+        conditionPreference: "USED",
+      }),
+      currentDevice,
+    },
+    {
+      ...catalogs,
+      newProducts: [],
+      tradeInValues: catalogs.tradeInValues!.map((value) => ({
+        ...value,
+        estimatedValueCop: 1_500_000,
+      })),
+    },
+  );
+  const tradeIn = comparison(result, "TRADE_IN");
+
+  assert.equal(tradeIn.productId, "used-13");
+  assert.equal(tradeIn.status, "NOT_ELIGIBLE");
+  assert.equal(tradeIn.eligible, false);
+  assert.equal(tradeIn.priceCop, 0);
+  assert.ok(
+    tradeIn.reasons.some((reason) => reason.includes("400.000")),
+  );
+  assert.ok(
+    tradeIn.reasons.some((reason) => reason.includes("saldos a favor")),
+  );
+  assert.ok(
+    tradeIn.restrictions.some((restriction) =>
+      restriction.includes("saldo a favor"),
+    ),
+  );
+});
+
+test("RF-16: retoma sin equipo actual no es evaluable", () => {
+  const result = generateRecommendation(
+    { profile: profile({ objective: "UNSURE" }) },
     catalogs,
   );
-  const options = [result, ...result.alternatives];
+  const tradeIn = comparison(result, "TRADE_IN");
 
-  assert.equal(options.some((option) => option.productId === "unavailable-test"), false);
+  assert.equal(tradeIn.status, "NOT_EVALUABLE");
+  assert.equal(tradeIn.eligible, null);
+  assert.equal(tradeIn.priceCop, null);
 });
 
-test("deriva la disponibilidad del catálogo únicamente de un stock positivo", () => {
-  for (const product of buildProductCatalog()) {
-    assert.equal(
-      product.available,
-      product.stock !== null && product.stock > 0,
-      `${product.id} debe reflejar su stock real`,
+test("RF-16: un usuario indeciso recibe la ruta con evidencia más fuerte", () => {
+  const result = generateRecommendation(
+    {
+      profile: profile({
+        objective: "UNSURE",
+        budgetCop: 3_000_000,
+        conditionPreference: "EITHER",
+      }),
+    },
+    catalogs,
+  );
+
+  assert.equal(result.requestedRoute, null);
+  assert.equal(result.primaryRoute, "BUY_NEW");
+});
+
+test("RF-16: la preferencia por nuevo no oculta la comparación usada", () => {
+  const result = generateRecommendation(
+    {
+      profile: profile({
+        conditionPreference: "NEW",
+        preferredProductId: "used-13",
+      }),
+    },
+    catalogs,
+  );
+  const used = comparison(result, "BUY_USED");
+
+  assert.equal(used.status, "CONDITIONAL");
+  assert.equal(used.eligible, true);
+  assert.equal(used.productId, "used-13");
+});
+
+test("RF-16: ausencia de usado aprobado produce ruta pendiente, no producto ficticio", () => {
+  const result = generateRecommendation(
+    { profile: profile({ conditionPreference: "USED" }) },
+    {
+      ...catalogs,
+      usedProducts: [usedProduct({ catalogApproved: false, priceCop: 100_000 })],
+    },
+  );
+  const used = comparison(result, "BUY_USED");
+
+  assert.equal(used.status, "NOT_EVALUABLE");
+  assert.equal(used.priceCop, null);
+  assert.equal(used.productId, undefined);
+});
+
+test("RF-16: una preferencia de ficha no salta el presupuesto", () => {
+  const result = generateRecommendation(
+    {
+      profile: profile({ preferredProductId: "used-preferred-expensive" }),
+    },
+    {
+      ...catalogs,
+      newProducts: [],
+      usedProducts: [
+        usedProduct({ id: "used-in-budget", priceCop: 1_500_000 }),
+        usedProduct({
+          id: "used-preferred-expensive",
+          model: "iPhone 15 Pro Max",
+          priceCop: 3_050_000,
+          range: "MEDIUM",
+        }),
+      ],
+    },
+  );
+
+  assert.equal(comparison(result, "BUY_USED").productId, "used-in-budget");
+});
+
+test("RF-16: una ruta solicitada sobre presupuesto no vence una alternativa compatible", () => {
+  const result = generateRecommendation(
+    {
+      profile: profile({
+        budgetCop: 2_000_000,
+        conditionPreference: "NEW",
+        preferredProductId: "new-16",
+      }),
+    },
+    catalogs,
+  );
+
+  assert.equal(result.requestedRoute, "BUY_NEW");
+  assert.equal(comparison(result, "BUY_NEW").status, "NOT_ELIGIBLE");
+  assert.equal(comparison(result, "BUY_NEW").eligible, false);
+  assert.ok(comparison(result, "BUY_NEW").restrictions.some((item) => item.includes("presupuesto")));
+  assert.ok(
+    comparison(result, "BUY_NEW").reasons.some((item) => item.includes("faltan")),
+  );
+  assert.equal(result.primaryRoute, "BUY_USED");
+});
+
+test("RF-16: una compra sin referencias dentro del presupuesto queda descartada", () => {
+  const result = generateRecommendation(
+    {
+      profile: profile({ budgetCop: 900_000, conditionPreference: "USED" }),
+    },
+    { ...catalogs, newProducts: [] },
+  );
+  const used = comparison(result, "BUY_USED");
+
+  assert.equal(used.status, "NOT_ELIGIBLE");
+  assert.equal(used.eligible, false);
+  assert.equal(used.productId, "used-13");
+  assert.equal(used.priceCop, 1_100_000);
+  assert.ok(used.reasons.some((item) => item.includes("faltan $ 200.000")));
+  assert.ok(
+    used.restrictions.some(
+      (item) => item.includes("$ 200.000") && item.includes("adicionales"),
+    ),
+  );
+});
+
+test("RF-16: desempata candidatos de forma estable por precio e ID", () => {
+  const firstCatalog: AdvisorCatalogs = {
+    ...catalogs,
+    newProducts: [],
+    usedProducts: [
+      usedProduct({ id: "b", priceCop: 1_200_000 }),
+      usedProduct({ id: "a", priceCop: 1_200_000 }),
+    ],
+  };
+  const secondCatalog = {
+    ...firstCatalog,
+    usedProducts: [...firstCatalog.usedProducts].reverse(),
+  };
+
+  assert.equal(
+    comparison(generateRecommendation({ profile: profile() }, firstCatalog), "BUY_USED")
+      .productId,
+    "a",
+  );
+  assert.equal(
+    comparison(generateRecommendation({ profile: profile() }, secondCatalog), "BUY_USED")
+      .productId,
+    "a",
+  );
+});
+
+test("RF-16: la misma entrada y catálogos producen salida idéntica", () => {
+  const input = { profile: profile(), currentDevice };
+
+  assert.deepEqual(
+    generateRecommendation(input, catalogs),
+    generateRecommendation(input, catalogs),
+  );
+});
+
+test("RF-16: oferta nueva ausente queda pendiente y no se compara como barata", () => {
+  const result = generateRecommendation(
+    { profile: profile({ conditionPreference: "NEW" }) },
+    { ...catalogs, newProducts: undefined },
+  );
+  const route = comparison(result, "BUY_NEW");
+
+  assert.equal(route.status, "NOT_EVALUABLE");
+  assert.equal(route.priceCop, null);
+  assert.equal(route.priceType, "PENDING");
+  assert.equal(route.advantages.some((item) => item.includes("econ")), false);
+});
+
+test("RF-16: disponibilidad no elegible prevalece aunque el precio sea menor", () => {
+  const result = generateRecommendation(
+    { profile: profile() },
+    {
+      ...catalogs,
+      newProducts: [],
+      usedProducts: [
+        usedProduct({ id: "unavailable", priceCop: 100_000, availability: "UNAVAILABLE" }),
+        usedProduct({ id: "comparable", priceCop: 1_500_000 }),
+      ],
+    },
+  );
+
+  assert.equal(comparison(result, "BUY_USED").productId, "comparable");
+});
+
+test("RF-16: valida presupuesto positivo y batería entre cero y cien", () => {
+  const valid = advisorInputSchema.safeParse({
+    profile: profile({ budgetCop: 1 }),
+    currentDevice: {
+      ...currentDevice,
+      batteryHealth: 0,
+      functionality: undefined,
+      overallCondition: undefined,
+    },
+  });
+  const invalidBudget = advisorInputSchema.safeParse({
+    profile: profile({ budgetCop: 0 }),
+  });
+  const invalidBattery = advisorInputSchema.safeParse({
+    profile: profile(),
+    currentDevice: { ...currentDevice, batteryHealth: 101 },
+  });
+  const missingPreference: Partial<CustomerProfile> = profile();
+  delete missingPreference.conditionPreference;
+  const invalidPreference = advisorInputSchema.safeParse({
+    profile: missingPreference,
+  });
+
+  assert.equal(valid.success, true);
+  if (valid.success) {
+    assert.equal(valid.data.profile.conditionPreference, "EITHER");
+    assert.equal(valid.data.currentDevice?.functionality, "UNKNOWN");
+  }
+  assert.equal(invalidBudget.success, false);
+  assert.equal(invalidBattery.success, false);
+  assert.equal(invalidPreference.success, false);
+});
+
+test("RF-16: información insuficiente genera cuatro orientaciones sin lanzar error", () => {
+  const emptyCatalogs: AdvisorCatalogs = {
+    catalogVersion: "catalog-empty",
+    usedProducts: [],
+  };
+  const result = generateRecommendation(
+    { profile: profile({ objective: "UNSURE" }) },
+    emptyCatalogs,
+  );
+
+  assert.equal(result.comparisons.length, 4);
+  assert.ok(result.comparisons.every((item) => item.status === "NOT_EVALUABLE"));
+  assert.equal(result.primaryRoute, "BUY_NEW");
+});
+
+test("RF-16: restricción de estado de retoma prevalece sobre la intención", () => {
+  const result = generateRecommendation(
+    {
+      profile: profile({ objective: "TRADE_IN" }),
+      currentDevice: {
+        ...currentDevice,
+        functionality: "NOT_FUNCTIONAL",
+        overallCondition: "POOR",
+      },
+    },
+    catalogs,
+  );
+  const tradeIn = comparison(result, "TRADE_IN");
+
+  assert.equal(tradeIn.status, "NOT_ELIGIBLE");
+  assert.equal(tradeIn.eligible, false);
+});
+
+test("regla de jerarquía: iPhone 15 solo acepta categorías superiores o generaciones posteriores", () => {
+  const candidates = [
+    { model: "iPhone 14 Pro", generation: 14, tier: "PRO" as const },
+    { model: "iPhone 15", generation: 15, tier: "STANDARD" as const },
+    { model: "iPhone 15 Pro", generation: 15, tier: "PRO" as const },
+    { model: "iPhone 15 Pro Max", generation: 15, tier: "PRO_MAX" as const },
+    { model: "iPhone 16", generation: 16, tier: "STANDARD" as const },
+  ];
+
+  assert.deepEqual(
+    candidates.map((candidate) =>
+      isStrictIPhoneUpgrade("iPhone 15", candidate),
+    ),
+    [false, false, true, true, true],
+  );
+
+  const result = generateRecommendation(
+    {
+      profile: profile({
+        budgetCop: 2_000_000,
+        preferredProductId: "old-14",
+      }),
+      currentDevice: { ...currentDevice, model: "iPhone 15" },
+    },
+    {
+      ...catalogs,
+      newProducts: [],
+      usedProducts: [
+        usedProduct({
+          id: "old-14",
+          model: "iPhone 14 Pro",
+          generation: 14,
+          tier: "PRO",
+          priceCop: 900_000,
+        }),
+        usedProduct({
+          id: "same-15",
+          model: "iPhone 15",
+          generation: 15,
+          tier: "STANDARD",
+          priceCop: 950_000,
+        }),
+        usedProduct({
+          id: "higher-15-pro",
+          model: "iPhone 15 Pro",
+          generation: 15,
+          tier: "PRO",
+          priceCop: 1_500_000,
+        }),
+        usedProduct({
+          id: "higher-15-pro-max",
+          model: "iPhone 15 Pro Max",
+          generation: 15,
+          tier: "PRO_MAX",
+          priceCop: 1_600_000,
+        }),
+        usedProduct({
+          id: "newer-16",
+          model: "iPhone 16",
+          generation: 16,
+          tier: "STANDARD",
+          priceCop: 1_700_000,
+        }),
+      ],
+    },
+  );
+
+  assert.equal(comparison(result, "BUY_USED").productId, "higher-15-pro");
+  assert.ok(
+    comparison(result, "BUY_USED").reasons.some((reason) =>
+      reason.includes("categoría superior dentro de la generación 15"),
+    ),
+  );
+});
+
+test("regla de jerarquía: iPhone 15 Pro solo acepta Pro Max dentro de su generación", () => {
+  assert.equal(
+    isStrictIPhoneUpgrade("iPhone 15 Pro", {
+      model: "iPhone 15",
+      generation: 15,
+      tier: "STANDARD",
+    }),
+    false,
+  );
+  assert.equal(
+    isStrictIPhoneUpgrade("iPhone 15 Pro", {
+      model: "iPhone 15 Pro",
+      generation: 15,
+      tier: "PRO",
+    }),
+    false,
+  );
+  assert.equal(
+    isStrictIPhoneUpgrade("iPhone 15 Pro", {
+      model: "iPhone 15 Pro Max",
+      generation: 15,
+      tier: "PRO_MAX",
+    }),
+    true,
+  );
+
+  const result = generateRecommendation(
+    {
+      profile: profile({ preferredProductId: "same-pro" }),
+      currentDevice: { ...currentDevice, model: "iPhone 15 Pro" },
+    },
+    {
+      ...catalogs,
+      newProducts: [],
+      usedProducts: [
+        usedProduct({
+          id: "same-pro",
+          model: "iPhone 15 Pro",
+          generation: 15,
+          tier: "PRO",
+          priceCop: 1_000_000,
+        }),
+        usedProduct({
+          id: "same-pro-max",
+          model: "iPhone 15 Pro Max",
+          generation: 15,
+          tier: "PRO_MAX",
+          priceCop: 1_800_000,
+        }),
+      ],
+    },
+  );
+
+  assert.equal(comparison(result, "BUY_USED").productId, "same-pro-max");
+});
+
+test("modelo actual desconocido bloquea compras hasta validar la jerarquía", () => {
+  const result = generateRecommendation(
+    {
+      profile: profile(),
+      currentDevice: {
+        ...currentDevice,
+        model: "iPhone modelo no identificado",
+      },
+    },
+    catalogs,
+  );
+
+  for (const route of ["BUY_NEW", "BUY_USED"] as const) {
+    const evaluated = comparison(result, route);
+    assert.equal(evaluated.status, "NOT_EVALUABLE");
+    assert.equal(evaluated.productId, undefined);
+    assert.ok(
+      evaluated.pendingData.some((item) => item.includes("Modelo exacto")),
     );
   }
 });
 
-test("excluye del motor una referencia cuyo stock está vacío o sin confirmar", () => {
-  const result = generateRecommendation(
-    { profile: profile({ acceptsCertifiedUsed: true }) },
-    {
-      ...catalogs,
-      products: [
-        {
-          ...products[0],
-          id: "stock-sin-confirmar",
-          priceCop: 400_000,
-          stock: null,
-          available: true,
-        },
-        { ...products[1], id: "stock-confirmado", stock: 2, available: true },
-      ],
-    },
-  );
-  const options = [result, ...result.alternatives];
-
-  assert.equal(result.productId, "stock-confirmado");
+test("integra exactamente 12 referencias y 30 unidades del catálogo completo", () => {
+  assert.equal(advisorCatalogs.usedProducts.length, 10);
+  assert.equal(advisorCatalogs.newProducts?.length, 2);
   assert.equal(
-    options.some((option) => option.productId === "stock-sin-confirmar"),
-    false,
+    advisorCatalogs.usedProducts.reduce(
+      (total, product) => total + (product.comparisonUnits ?? 0),
+      0,
+    ),
+    20,
   );
-});
-
-test("recomienda únicamente referencias con stock positivo", () => {
-  const result = generateRecommendation(
-    { profile: profile({ acceptsCertifiedUsed: true, budgetCop: 3_500_000 }) },
-    {
-      ...catalogs,
-      products: [
-        {
-          ...products[1],
-          id: "disponible-con-tres-unidades",
-          stock: 3,
-          available: true,
-        },
-        {
-          ...products[1],
-          id: "agotado-aunque-sea-mas-barato",
-          priceCop: 300_000,
-          stock: 0,
-          available: true,
-        },
-      ],
-    },
-  );
-  const options = [result, ...result.alternatives];
-
-  assert.equal(result.productId, "disponible-con-tres-unidades");
   assert.equal(
-    options.some((option) => option.productId === "agotado-aunque-sea-mas-barato"),
-    false,
+    (advisorCatalogs.newProducts ?? []).reduce(
+      (total, product) => total + (product.comparisonUnits ?? 0),
+      0,
+    ),
+    10,
+  );
+  assert.ok(
+    advisorCatalogs.usedProducts.every(
+      (product) =>
+        product.condition === "USED" &&
+        product.catalogApproved &&
+        product.priceValidated &&
+        product.availability === "ILLUSTRATIVE" &&
+        product.imeiStatus === "PENDING" &&
+        product.componentsStatus === "PENDING",
+    ),
+  );
+  assert.ok(
+    (advisorCatalogs.newProducts ?? []).every(
+      (product) =>
+        product.condition === "NEW" &&
+        product.catalogApproved &&
+        product.priceValidated &&
+        product.availability === "ILLUSTRATIVE",
+    ),
+  );
+  assert.ok(advisorCatalogs.catalogVersion.startsWith("catalog-v3-"));
+  assert.equal(
+    productSchema
+      .array()
+      .safeParse([
+        ...advisorCatalogs.usedProducts,
+        ...(advisorCatalogs.newProducts ?? []),
+      ]).success,
+    true,
   );
 });
 
-test("evalúa el stock nuevo y usado de un mismo modelo de forma independiente", async (t) => {
-  await t.test("ofrece usado cuando el nuevo está agotado", () => {
-    const result = generateRecommendation(
-      { profile: profile({ acceptsCertifiedUsed: true }) },
-      {
-        ...catalogs,
-        products: [
-          {
-            ...products[0],
-            id: "mismo-modelo-nuevo-agotado",
-            model: "iPhone compartido",
-            stock: 0,
-            available: true,
-          },
-          {
-            ...products[1],
-            id: "mismo-modelo-usado-disponible",
-            model: "iPhone compartido",
-            stock: 2,
-            available: true,
-          },
-        ],
-      },
-    );
-    const options = [result, ...result.alternatives];
-
-    assert.equal(result.productId, "mismo-modelo-usado-disponible");
-    assert.equal(
-      options.some((option) => option.productId === "mismo-modelo-nuevo-agotado"),
-      false,
-    );
-  });
-
-  await t.test("ofrece nuevo cuando el usado está agotado", () => {
-    const result = generateRecommendation(
-      { profile: profile({ acceptsCertifiedUsed: true }) },
-      {
-        ...catalogs,
-        products: [
-          {
-            ...products[0],
-            id: "mismo-modelo-nuevo-disponible",
-            model: "iPhone compartido",
-            stock: 2,
-            available: true,
-          },
-          {
-            ...products[1],
-            id: "mismo-modelo-usado-agotado",
-            model: "iPhone compartido",
-            stock: 0,
-            available: true,
-          },
-        ],
-      },
-    );
-    const options = [result, ...result.alternatives];
-
-    assert.equal(result.productId, "mismo-modelo-nuevo-disponible");
-    assert.equal(
-      options.some((option) => option.productId === "mismo-modelo-usado-agotado"),
-      false,
-    );
-  });
-});
-
-test("no recomienda mercancía que el catálogo recibido no ofrece", () => {
-  const offeredProduct = {
-    ...products[0],
-    id: "unico-producto-ofrecido",
-    stock: 1,
-    available: true,
-  };
-  const result = generateRecommendation(
-    { profile: profile({ acceptsCertifiedUsed: true }) },
-    {
-      ...catalogs,
-      products: [
-        offeredProduct,
-        {
-          ...products[1],
-          id: "producto-no-ofrecido",
-          priceCop: 100_000,
-          stock: 10,
-          available: false,
-        },
-      ],
-    },
-  );
-  const productIds = [result, ...result.alternatives]
-    .map((option) => option.productId)
-    .filter((productId): productId is string => Boolean(productId));
-
-  assert.deepEqual(productIds, [offeredProduct.id]);
-  assert.equal(productIds.includes("producto-ausente-del-catalogo"), false);
-  assert.equal(productIds.includes("producto-no-ofrecido"), false);
-});
-
-test("informa claramente cuando todo el inventario está agotado o sin registrar", () => {
-  assert.throws(
-    () =>
-      generateRecommendation(
-        { profile: profile({ acceptsCertifiedUsed: true }) },
-        {
-          ...catalogs,
-          products: products.map((product, index) => ({
-            ...product,
-            stock: index === 0 ? null : 0,
-            available: true,
-          })),
-        },
-      ),
-    /No hay equipos con stock disponible/,
-  );
-});
-
-test("explica cuando ninguna compra cabe en el presupuesto", () => {
+test("iPhone 16 con única falla de batería muestra reparación y retoma explicadas", () => {
   const result = generateRecommendation(
     {
       profile: profile({
-        budgetCop: 600_000,
-        acceptsCertifiedUsed: false,
+        objective: "UNSURE",
+        budgetCop: 1_000_000,
+        conditionPreference: "EITHER",
       }),
+      currentDevice: iPhone16BatteryDevice,
     },
-    catalogs,
+    advisorCatalogs,
+  );
+  const repair = comparison(result, "REPAIR");
+  const tradeIn = comparison(result, "TRADE_IN");
+  const used = comparison(result, "BUY_USED");
+  const newRoute = comparison(result, "BUY_NEW");
+
+  assert.equal(repair.status, "CONDITIONAL");
+  assert.equal(repair.priceCop, 280_000);
+  assert.equal(repair.priceType, "ESTIMATE");
+  assert.ok(
+    repair.reasons.some((reason) => reason.includes("única falla declarada")),
+  );
+  assert.ok(
+    repair.restrictions.some((restriction) =>
+      restriction.includes("tarifa es general"),
+    ),
   );
 
-  assert.ok(result.reasons.some((reason) => reason.includes("supera el presupuesto")));
+  assert.equal(tradeIn.status, "CONDITIONAL");
+  assert.equal(tradeIn.productId, "DP-16-PRO-MAX-256");
+  assert.equal(tradeIn.model, "iPhone 16 Pro Max");
+  assert.equal(tradeIn.priceCop, 749_000);
+  assert.equal(tradeIn.priceType, "ESTIMATE");
+  assert.ok(
+    tradeIn.reasons.some(
+      (reason) => reason.includes("2.450.000") && reason.includes("749.000"),
+    ),
+  );
+
+  assert.equal(used.productId, "DP-16-PRO-MAX-256");
+  assert.equal(newRoute.productId, "DP-18-PRO-256-NEW");
+  assert.ok(
+    [repair.route, tradeIn.route].every((route) =>
+      result.comparisons.some((item) => item.route === route),
+    ),
+  );
 });
 
-test("descarta usados si el cliente no los acepta", () => {
-  const result = generateRecommendation(
-    { profile: profile({ acceptsCertifiedUsed: false }) },
-    catalogs,
+test("iPhone 16 con batería compara reparación y retoma contra el presupuesto", () => {
+  const lowBudget = generateRecommendation(
+    {
+      profile: profile({ objective: "UNSURE", budgetCop: 500_000 }),
+      currentDevice: iPhone16BatteryDevice,
+    },
+    advisorCatalogs,
   );
-  const options = [result, ...result.alternatives];
+  const sufficientBudget = generateRecommendation(
+    {
+      profile: profile({ objective: "UNSURE", budgetCop: 1_000_000 }),
+      currentDevice: iPhone16BatteryDevice,
+    },
+    advisorCatalogs,
+  );
 
+  assert.equal(comparison(lowBudget, "REPAIR").priceCop, 280_000);
+  assert.equal(comparison(lowBudget, "TRADE_IN").priceCop, 749_000);
+  assert.equal(comparison(lowBudget, "TRADE_IN").status, "NOT_ELIGIBLE");
+  assert.equal(comparison(lowBudget, "TRADE_IN").eligible, false);
+  assert.ok(
+    comparison(lowBudget, "TRADE_IN").reasons.some((item) =>
+      item.includes("aporte adicional"),
+    ),
+  );
   assert.equal(
-    options.some((option) => option.option === "CERTIFIED_USED"),
-    false,
-  );
-});
-
-test("rechaza respuestas incompletas antes de generar la recomendación", () => {
-  const parsed = advisorInputSchema.safeParse({
-    profile: {
-      sessionId: "session-test-001",
-      objective: "REPAIR",
-      budgetCop: 500_000,
-    },
-  });
-
-  assert.equal(parsed.success, false);
-});
-
-test("si el cliente tiene un 15 Pro Max solo recomienda un salto superior", () => {
-  const upgradeProducts: Product[] = [
-    {
-      id: "same-15-pro-max",
-      model: "iPhone 15 Pro Max",
-      storageGb: 256,
-      condition: "CERTIFIED_USED",
-      priceCop: 2_000_000,
-      batteryHealth: 95,
-      warrantyDays: 120,
-      imeiVerified: true,
-      componentsChecked: ["pantalla", "cámaras"],
-      stock: 1,
-      available: true,
-      isTestData: true,
-    },
-    {
-      id: "lower-tier-16-pro",
-      model: "iPhone 16 Pro",
-      storageGb: 128,
-      condition: "NEW",
-      priceCop: 3_000_000,
-      warrantyDays: 365,
-      imeiVerified: true,
-      componentsChecked: [],
-      stock: 1,
-      available: true,
-      isTestData: true,
-    },
-    {
-      id: "upgrade-16-pro-max",
-      model: "iPhone 16 Pro Max",
-      storageGb: 256,
-      condition: "NEW",
-      priceCop: 5_000_000,
-      warrantyDays: 365,
-      imeiVerified: true,
-      componentsChecked: [],
-      stock: 1,
-      available: true,
-      isTestData: true,
-    },
-  ];
-  const device15ProMax: NonNullable<AdvisorInput["currentDevice"]> = {
-    ...currentDevice,
-    model: "iPhone 15 Pro Max",
-    storageGb: 256,
-  };
-
-  const result = generateRecommendation(
-    {
-      profile: profile({
-        budgetCop: 5_500_000,
-        acceptsCertifiedUsed: true,
-        priority: "PERFORMANCE",
-      }),
-      currentDevice: device15ProMax,
-    },
-    { ...catalogs, products: upgradeProducts },
-  );
-  const options = [result, ...result.alternatives];
-
-  assert.equal(result.productId, "upgrade-16-pro-max");
-  assert.equal(
-    options.some((option) => option.productId === "same-15-pro-max"),
+    comparison(lowBudget, "REPAIR").restrictions.some((item) =>
+      item.toLocaleLowerCase("es-CO").includes("presupuesto"),
+    ),
     false,
   );
   assert.equal(
-    options.some((option) => option.productId === "lower-tier-16-pro"),
+    comparison(lowBudget, "TRADE_IN").restrictions.some((item) =>
+      item.toLocaleLowerCase("es-CO").includes("presupuesto"),
+    ),
+    true,
+  );
+  assert.equal(
+    comparison(sufficientBudget, "REPAIR").restrictions.some((item) =>
+      item.toLocaleLowerCase("es-CO").includes("presupuesto"),
+    ),
     false,
   );
-  assert.ok(result.reasons.some((reason) => reason.includes("salto real")));
+  assert.equal(
+    comparison(sufficientBudget, "TRADE_IN").restrictions.some((item) =>
+      item.toLocaleLowerCase("es-CO").includes("presupuesto"),
+    ),
+    false,
+  );
+  assert.equal(comparison(sufficientBudget, "TRADE_IN").status, "CONDITIONAL");
 });

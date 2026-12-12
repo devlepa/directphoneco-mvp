@@ -1,114 +1,136 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { currentIPhoneModels } from "@/data/catalog";
 import type {
+  ConditionPreference,
   CustomerObjective,
   CustomerPriority,
   CustomerUrgency,
   PrimaryUse,
 } from "@/domain/customer-profile";
-import type {
-  BodyCondition,
-  DeviceCondition,
-  DeviceFailure,
-} from "@/domain/device";
-import { currentIPhoneModels } from "@/data/device-catalog";
-import {
-  advisorCatalogRevision,
-  advisorCatalogs,
-} from "@/features/advisor/advisor.catalogs";
+import type { BodyCondition, DeviceFailure } from "@/domain/device";
 import { advisorInputSchema } from "@/features/advisor/advisor.schema";
-import { generateRecommendation } from "@/features/advisor/advisor.service";
-import type { RecommendationRecord } from "@/features/advisor/advisor.types";
-import { trackEvent } from "@/lib/analytics";
-import {
-  loadLocalValue,
-  removeLocalValue,
-  saveLocalValue,
-  STORAGE_KEYS,
-} from "@/lib/storage";
-import { useHydrated } from "@/lib/use-hydrated";
+import { hasCommonContactOrIdentifierPattern } from "@/lib/privacy";
 
-type AdvisorFormState = {
+type Operation = "WORKING" | "PARTIAL" | "NOT_WORKING" | "UNKNOWN";
+type GeneralCondition = "GOOD" | "WORN" | "DAMAGED" | "UNKNOWN";
+type SaveState = "idle" | "saving" | "saved" | "error";
+
+type FormState = {
   sessionId: string;
   objective: CustomerObjective | "";
+  devicePurpose: string;
   budgetCop: string;
   primaryUse: PrimaryUse | "";
-  acceptsCertifiedUsed: boolean | null;
+  conditionPreference: ConditionPreference | "";
   priority: CustomerPriority | "";
   urgency: CustomerUrgency | "";
   hasCurrentDevice: boolean | null;
   model: string;
   storageGb: string;
   batteryHealth: string;
-  screenCondition: DeviceCondition;
-  cameraCondition: DeviceCondition;
-  bodyCondition: BodyCondition;
+  physicalCondition: BodyCondition;
+  deviceOperation: Operation;
+  generalCondition: GeneralCondition;
   knownFailures: DeviceFailure[];
-  previousRepairs: boolean | null;
 };
 
-const emptyForm: AdvisorFormState = {
+type ProgressResponses = {
+  routeRequested?: CustomerObjective;
+  devicePurpose?: string;
+  budgetCop?: number;
+  primaryUse?: PrimaryUse;
+  priority?: CustomerPriority;
+  urgency?: "IMMEDIATE" | "SOON" | "FLEXIBLE" | "EXPLORING";
+  conditionPreference?: "NEW" | "CERTIFIED_USED" | "INDIFFERENT";
+  hasCurrentIphone?: boolean;
+  currentModel?: string | null;
+  currentStorageGb?: number | null;
+  physicalCondition?: BodyCondition | null;
+  batteryDeclared?: number | null;
+  declaredProblems?: DeviceFailure[];
+  deviceOperation?: Operation | null;
+  generalCondition?: GeneralCondition | null;
+  schemaVersion: string;
+};
+
+type SessionProgress = {
+  session: {
+    id: string;
+    modality: "pilot" | "demo" | "test";
+    state: "started" | "in_progress" | "completed" | "error";
+    participant: { code: string; universityLabel: string } | null;
+  };
+  responses: ProgressResponses | null;
+};
+
+const emptyForm: FormState = {
   sessionId: "",
   objective: "",
+  devicePurpose: "",
   budgetCop: "",
   primaryUse: "",
-  acceptsCertifiedUsed: null,
+  conditionPreference: "",
   priority: "",
   urgency: "",
   hasCurrentDevice: null,
   model: "",
   storageGb: "",
   batteryHealth: "",
-  screenCondition: "UNKNOWN",
-  cameraCondition: "UNKNOWN",
-  bodyCondition: "UNKNOWN",
+  physicalCondition: "UNKNOWN",
+  deviceOperation: "UNKNOWN",
+  generalCondition: "UNKNOWN",
   knownFailures: [],
-  previousRepairs: null,
 };
 
-const objectiveOptions: {
+const inputClass =
+  "mt-2 min-h-12 w-full rounded-2xl border border-[color:var(--line-strong)] bg-white px-4 text-[color:var(--ink)] outline-none transition focus:border-[color:var(--accent)] focus:ring-4 focus:ring-[color:var(--accent)]/10";
+
+const objectiveOptions: Array<{
   value: CustomerObjective;
   title: string;
   description: string;
   icon: string;
-}[] = [
+}> = [
   {
     value: "BUY",
-    title: "Comprar un equipo",
-    description: "Quiero encontrar una opción nueva o usada que encaje conmigo.",
+    title: "Comprar un iPhone",
+    description: "Comparar una referencia nueva o usada según mi contexto.",
     icon: "◎",
   },
   {
     value: "REPAIR",
-    title: "Reparar mi equipo",
-    description: "Quiero saber si vale la pena conservar el iPhone que tengo.",
+    title: "Reparar mi iPhone",
+    description: "Revisar si conservar mi equipo merece una valoración técnica.",
     icon: "◇",
   },
   {
     value: "TRADE_IN",
     title: "Entregarlo como parte de pago",
-    description: "Quiero estimar cuánto podría reducir el costo de renovación.",
+    description: "Evaluar una retoma sin asumir un bono ni aceptación automática.",
     icon: "↗",
   },
   {
     value: "UNSURE",
     title: "No sé qué me conviene",
-    description: "Prefiero comparar todas las rutas antes de decidir.",
+    description: "Comparar las cuatro rutas antes de decidir.",
     icon: "?",
   },
 ];
 
-const primaryUseOptions: { value: PrimaryUse; label: string }[] = [
-  { value: "BASIC", label: "Uso básico" },
+const useOptions: Array<{ value: PrimaryUse; label: string }> = [
   { value: "STUDY", label: "Estudio" },
-  { value: "WORK", label: "Trabajo" },
+  { value: "WORK", label: "Productividad" },
   { value: "CAMERA", label: "Foto y video" },
-  { value: "GAMING", label: "Juegos" },
+  { value: "BASIC", label: "Redes y uso diario" },
+  { value: "GAMING", label: "Entretenimiento" },
+  { value: "OTHER", label: "Otro" },
 ];
 
-const failureOptions: { value: DeviceFailure; label: string }[] = [
+const failureOptions: Array<{ value: DeviceFailure; label: string }> = [
   { value: "BATTERY", label: "Batería" },
   { value: "SCREEN", label: "Pantalla" },
   { value: "CAMERA", label: "Cámaras" },
@@ -116,23 +138,199 @@ const failureOptions: { value: DeviceFailure; label: string }[] = [
   { value: "OTHER", label: "Otra falla" },
 ];
 
-const inputClassName =
-  "mt-2 min-h-12 w-full rounded-2xl border border-[color:var(--line-strong)] bg-white px-4 text-[color:var(--ink)] outline-none transition placeholder:text-[color:var(--muted)]/55 focus:border-[color:var(--accent)] focus:ring-4 focus:ring-[color:var(--accent)]/10";
+const objectiveLabels: Record<CustomerObjective, string> = {
+  BUY: "Comprar un iPhone",
+  REPAIR: "Reparar mi iPhone",
+  TRADE_IN: "Entregarlo como parte de pago",
+  UNSURE: "Comparar las cuatro rutas",
+};
 
-function createSessionId() {
-  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
-    return crypto.randomUUID();
-  }
-  return "session-" + Date.now().toString(36);
+const preferenceLabels: Record<ConditionPreference, string> = {
+  NEW: "Nuevo",
+  USED: "Usado con revisión pendiente",
+  EITHER: "Indistinto",
+};
+
+function uuid() {
+  return crypto.randomUUID();
 }
 
-function loadInitialForm() {
-  if (typeof window === "undefined") return emptyForm;
+function errorMessage(payload: unknown, fallback: string) {
+  if (
+    payload &&
+    typeof payload === "object" &&
+    "error" in payload &&
+    payload.error &&
+    typeof payload.error === "object" &&
+    "message" in payload.error &&
+    typeof payload.error.message === "string"
+  ) {
+    return payload.error.message;
+  }
+  return fallback;
+}
 
-  const stored = loadLocalValue<AdvisorFormState>(STORAGE_KEYS.advisorDraft);
-  return stored?.sessionId
-    ? stored
-    : { ...emptyForm, sessionId: createSessionId() };
+function persistedUrgency(value: CustomerUrgency | "") {
+  if (value === "TODAY") return "IMMEDIATE" as const;
+  if (value === "THIS_WEEK") return "SOON" as const;
+  if (value === "THIS_MONTH") return "FLEXIBLE" as const;
+  if (value === "EXPLORING") return "EXPLORING" as const;
+  return undefined;
+}
+
+function formUrgency(value: ProgressResponses["urgency"]): CustomerUrgency | "" {
+  if (value === "IMMEDIATE") return "TODAY";
+  if (value === "SOON") return "THIS_WEEK";
+  if (value === "FLEXIBLE") return "THIS_MONTH";
+  if (value === "EXPLORING") return "EXPLORING";
+  return "";
+}
+
+function persistedPreference(value: ConditionPreference | "") {
+  if (value === "NEW") return "NEW" as const;
+  if (value === "USED") return "CERTIFIED_USED" as const;
+  if (value === "EITHER") return "INDIFFERENT" as const;
+  return undefined;
+}
+
+function formPreference(
+  value: ProgressResponses["conditionPreference"],
+): ConditionPreference | "" {
+  if (value === "NEW") return "NEW";
+  if (value === "CERTIFIED_USED") return "USED";
+  if (value === "INDIFFERENT") return "EITHER";
+  return "";
+}
+
+function toResponses(form: FormState): ProgressResponses {
+  const budget = Number(form.budgetCop);
+  const battery = Number(form.batteryHealth);
+  const storage = Number(form.storageGb);
+  const urgency = persistedUrgency(form.urgency);
+  const preference = persistedPreference(form.conditionPreference);
+
+  return {
+    ...(form.objective ? { routeRequested: form.objective } : {}),
+    ...(form.devicePurpose.trim() ? { devicePurpose: form.devicePurpose.trim() } : {}),
+    ...(Number.isInteger(budget) && budget > 0 ? { budgetCop: budget } : {}),
+    ...(form.primaryUse ? { primaryUse: form.primaryUse } : {}),
+    ...(form.priority ? { priority: form.priority } : {}),
+    ...(urgency ? { urgency } : {}),
+    ...(preference ? { conditionPreference: preference } : {}),
+    ...(form.hasCurrentDevice === null
+      ? {}
+      : {
+          hasCurrentIphone: form.hasCurrentDevice,
+          ...(form.hasCurrentDevice
+            ? {
+                currentModel:
+                  form.model === "UNKNOWN" ? "Modelo no identificado" : form.model || null,
+                currentStorageGb:
+                  form.storageGb === "UNKNOWN"
+                    ? null
+                    : Number.isInteger(storage) && storage > 0
+                      ? storage
+                      : null,
+                physicalCondition: form.physicalCondition,
+                batteryDeclared:
+                  form.batteryHealth === "" || !Number.isInteger(battery)
+                    ? null
+                    : battery,
+                declaredProblems: form.knownFailures,
+                deviceOperation: form.deviceOperation,
+                generalCondition: form.generalCondition,
+              }
+            : {
+                currentModel: null,
+                currentStorageGb: null,
+                physicalCondition: null,
+                batteryDeclared: null,
+                declaredProblems: [],
+                deviceOperation: null,
+                generalCondition: null,
+              }),
+        }),
+    schemaVersion: "1.0.0",
+  };
+}
+
+function hydrateForm(sessionId: string, responses: ProgressResponses | null): FormState {
+  if (!responses) return { ...emptyForm, sessionId };
+  return {
+    ...emptyForm,
+    sessionId,
+    objective: responses.routeRequested ?? "",
+    devicePurpose: responses.devicePurpose ?? "",
+    budgetCop: responses.budgetCop?.toString() ?? "",
+    primaryUse: responses.primaryUse ?? "",
+    priority: responses.priority ?? "",
+    urgency: formUrgency(responses.urgency),
+    conditionPreference: formPreference(responses.conditionPreference),
+    hasCurrentDevice: responses.hasCurrentIphone ?? null,
+    model:
+      responses.currentModel === "Modelo no identificado"
+        ? "UNKNOWN"
+        : (responses.currentModel ?? ""),
+    storageGb:
+      responses.hasCurrentIphone && responses.currentStorageGb === null
+        ? "UNKNOWN"
+        : (responses.currentStorageGb?.toString() ?? ""),
+    batteryHealth: responses.batteryDeclared?.toString() ?? "",
+    physicalCondition: responses.physicalCondition ?? "UNKNOWN",
+    deviceOperation: responses.deviceOperation ?? "UNKNOWN",
+    generalCondition: responses.generalCondition ?? "UNKNOWN",
+    knownFailures: responses.declaredProblems ?? [],
+  };
+}
+
+function resumeStep(responses: ProgressResponses | null): number {
+  if (!responses?.routeRequested || !responses.devicePurpose) return 1;
+  if (
+    !responses.budgetCop ||
+    !responses.primaryUse ||
+    !responses.priority ||
+    !responses.urgency ||
+    !responses.conditionPreference
+  ) {
+    return 2;
+  }
+  if (
+    responses.hasCurrentIphone === undefined ||
+    (responses.hasCurrentIphone &&
+      (!("currentModel" in responses) || !("currentStorageGb" in responses)))
+  ) {
+    return 3;
+  }
+  return 4;
+}
+
+async function persistProgress(sessionId: string, responses: ProgressResponses) {
+  const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/progress`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ responses, idempotencyKey: uuid() }),
+  });
+  const payload = (await response.json()) as unknown;
+  if (!response.ok) {
+    throw new Error(errorMessage(payload, "No fue posible guardar el avance."));
+  }
+}
+
+async function recordEvent(
+  sessionId: string,
+  type: "ROUTE_SELECTED" | "INFORMATION_CONFIRMED",
+  stage: "NEEDS" | "CONFIRMATION",
+  data: Record<string, string>,
+) {
+  const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/events`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ type, stage, data, idempotencyKey: uuid() }),
+  });
+  const payload = (await response.json()) as unknown;
+  if (!response.ok) {
+    throw new Error(errorMessage(payload, "No fue posible registrar el avance."));
+  }
 }
 
 function ChoiceButton({
@@ -155,76 +353,168 @@ function ChoiceButton({
       aria-pressed={active}
       className={
         active
-          ? "flex min-h-20 w-full items-start gap-4 rounded-2xl border-2 border-black bg-black p-4 text-left text-white shadow-[0_10px_30px_rgba(0,0,0,0.12)] transition"
+          ? "flex min-h-20 w-full items-start gap-4 rounded-2xl border-2 border-black bg-black p-4 text-left text-white shadow-[0_10px_30px_rgba(0,0,0,0.12)]"
           : "flex min-h-20 w-full items-start gap-4 rounded-2xl border border-[color:var(--line-strong)] bg-white p-4 text-left transition hover:-translate-y-0.5 hover:border-[color:var(--accent)]"
       }
     >
-      {icon && (
+      {icon ? (
         <span
-          className={
-            active
-              ? "grid size-10 shrink-0 place-items-center rounded-xl bg-white text-lg font-black text-black"
-              : "grid size-10 shrink-0 place-items-center rounded-xl bg-[color:var(--surface)] text-lg font-black text-[color:var(--ink)]"
-          }
+          className={`grid size-10 shrink-0 place-items-center rounded-xl text-lg font-black ${
+            active ? "bg-white text-black" : "bg-[color:var(--surface)]"
+          }`}
           aria-hidden="true"
         >
           {icon}
         </span>
-      )}
+      ) : null}
       <span>
-        <span
-          className={
-            active
-              ? "block font-extrabold text-white"
-              : "block font-extrabold text-[color:var(--ink)]"
-          }
-        >
-          {title}
-        </span>
-        {description && (
+        <span className="block font-extrabold">{title}</span>
+        {description ? (
           <span
-            className={
-              active
-                ? "mt-1 block text-sm leading-6 text-white/65"
-                : "mt-1 block text-sm leading-6 text-[color:var(--muted)]"
-            }
+            className={`mt-1 block text-sm leading-6 ${
+              active ? "text-white/65" : "text-[color:var(--muted)]"
+            }`}
           >
             {description}
           </span>
-        )}
+        ) : null}
       </span>
     </button>
   );
 }
 
 export function AdvisorForm() {
+  const searchParams = useSearchParams();
+  const requestedSession = searchParams.get("session");
+  const product = searchParams.get("product") ?? undefined;
+
+  // Cache Components keeps inactive routes inside React Activity. Scope the
+  // whole wizard by session so a new participant can never inherit a prior
+  // participant's form state when /guia becomes visible again.
+  return (
+    <SessionAdvisorForm
+      key={`${requestedSession ?? "demo"}:${product ?? ""}`}
+      requestedSession={requestedSession}
+      product={product}
+    />
+  );
+}
+
+function SessionAdvisorForm({
+  requestedSession,
+  product,
+}: {
+  requestedSession: string | null;
+  product?: string;
+}) {
   const router = useRouter();
+  const initialization = useRef<
+    Promise<{
+      progress: SessionProgress;
+    }> | null
+  >(null);
   const [step, setStep] = useState(1);
-  const [form, setForm] = useState<AdvisorFormState>(loadInitialForm);
+  const [form, setForm] = useState<FormState>(emptyForm);
+  const [session, setSession] = useState<SessionProgress["session"] | null>(null);
+  const [preferredProductId, setPreferredProductId] = useState<string>();
+  const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const isReady = useHydrated();
+  const [saveState, setSaveState] = useState<SaveState>("idle");
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    if (isReady && form.sessionId) {
-      const events =
-        loadLocalValue<{ name: string; sessionId: string }[]>(STORAGE_KEYS.analytics) ?? [];
-      const alreadyStarted = events.some(
-        (event) =>
-          event.name === "advisor_started" && event.sessionId === form.sessionId,
-      );
-
-      if (!alreadyStarted) {
-        trackEvent("advisor_started", form.sessionId);
-      }
+    if (!initialization.current) {
+      initialization.current = (async () => {
+        const response = requestedSession
+          ? await fetch(`/api/sessions/${encodeURIComponent(requestedSession)}`, {
+              cache: "no-store",
+            })
+          : await fetch("/api/pilot/sessions", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                modality: "demo",
+                clientRequestId: uuid(),
+                appVersion: "1.0.0-mvp",
+              }),
+            });
+        const payload = (await response.json()) as
+          | { data: SessionProgress }
+          | { error?: { message?: string } };
+        if (!response.ok || !("data" in payload)) {
+          throw new Error(errorMessage(payload, "No fue posible preparar la sesión."));
+        }
+        if (payload.data.session.state === "error") {
+          throw new Error("La sesión está cerrada. Inicia un recorrido nuevo.");
+        }
+        return { progress: payload.data };
+      })();
     }
-  }, [form.sessionId, isReady]);
+
+    let active = true;
+    void initialization.current
+      .then(({ progress }) => {
+        if (!active) return;
+        setPreferredProductId(product);
+        setSession(progress.session);
+        setForm(hydrateForm(progress.session.id, progress.responses));
+        setStep(resumeStep(progress.responses));
+        if (!requestedSession) {
+          const next = new URLSearchParams({
+            session: progress.session.id,
+            mode: "demo",
+          });
+          if (product) next.set("product", product);
+          window.history.replaceState(null, "", `/guia?${next.toString()}`);
+        }
+        setReady(true);
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setError(cause instanceof Error ? cause.message : "No fue posible abrir la guía.");
+          setReady(true);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [product, requestedSession]);
 
   useEffect(() => {
-    if (isReady) {
-      saveLocalValue(STORAGE_KEYS.advisorDraft, form);
+    if (!ready || !form.sessionId || !session || session.state === "completed") return;
+    const stateTimeout = window.setTimeout(() => setSaveState("saving"), 0);
+    const timeout = window.setTimeout(() => {
+      void persistProgress(form.sessionId, toResponses(form))
+        .then(() => setSaveState("saved"))
+        .catch(() => setSaveState("error"));
+    }, 650);
+    return () => {
+      window.clearTimeout(stateTimeout);
+      window.clearTimeout(timeout);
+    };
+  }, [form, ready, session]);
+
+  useEffect(() => {
+    function warnBeforeLeaving(event: BeforeUnloadEvent) {
+      if (saveState !== "saving") return;
+      event.preventDefault();
     }
-  }, [form, isReady]);
+    window.addEventListener("beforeunload", warnBeforeLeaving);
+    return () => window.removeEventListener("beforeunload", warnBeforeLeaving);
+  }, [saveState]);
+
+  async function returnToPilot() {
+    setSaveState("saving");
+    setError("");
+    try {
+      await persistProgress(form.sessionId, toResponses(form));
+      setSaveState("saved");
+      router.push("/piloto");
+    } catch (cause) {
+      setSaveState("error");
+      setError(cause instanceof Error ? cause.message : "No pudimos guardar antes de salir.");
+    }
+  }
 
   function selectObjective(objective: CustomerObjective) {
     setForm((current) => ({
@@ -238,69 +528,71 @@ export function AdvisorForm() {
     setError("");
   }
 
-  function validateCurrentStep() {
-    if (step === 1 && !form.objective) {
-      return "Selecciona la alternativa que mejor describe lo que necesitas.";
+  function validateStep() {
+    if (step === 1) {
+      if (!form.objective) return "Selecciona la necesidad que mejor te describe.";
+      if (form.devicePurpose.trim().length < 3) {
+        return "Cuéntanos brevemente para qué usarás el equipo.";
+      }
+      if (hasCommonContactOrIdentifierPattern(form.devicePurpose)) {
+        return "Describe la necesidad sin correo, teléfono, enlace, documento ni IMEI.";
+      }
     }
-
     if (step === 2) {
       const budget = Number(form.budgetCop);
-      if (!Number.isFinite(budget) || budget < 100_000) {
-        return "Ingresa un presupuesto válido de al menos $100.000.";
+      if (!Number.isInteger(budget) || budget <= 0) {
+        return "Ingresa un presupuesto máximo válido, mayor que cero.";
       }
-      if (!form.primaryUse || !form.priority || !form.urgency) {
-        return "Completa el uso principal, la prioridad y la urgencia.";
-      }
-      if (form.acceptsCertifiedUsed === null) {
-        return "Indica si aceptarías un equipo usado certificado.";
+      if (!form.primaryUse || !form.priority || !form.urgency || !form.conditionPreference) {
+        return "Completa el uso, la prioridad, la urgencia y la preferencia.";
       }
     }
-
     if (step === 3) {
-      if (form.hasCurrentDevice === null) {
-        return "Indica si actualmente tienes un iPhone.";
-      }
-      if (form.hasCurrentDevice && (!form.model.trim() || Number(form.storageGb) <= 0)) {
-        return "Indica el modelo y la capacidad de tu equipo actual.";
-      }
+      if (form.hasCurrentDevice === null) return "Indica si actualmente tienes un iPhone.";
       if (
-        form.batteryHealth &&
-        (Number(form.batteryHealth) < 1 || Number(form.batteryHealth) > 100)
+        (form.objective === "REPAIR" || form.objective === "TRADE_IN") &&
+        form.hasCurrentDevice !== true
       ) {
-        return "La salud de batería debe estar entre 1 y 100.";
+        return "Esta ruta necesita un iPhone actual para poder evaluarse.";
+      }
+      if (form.hasCurrentDevice && (!form.model || !form.storageGb)) {
+        return "Selecciona modelo y capacidad, o indica que no los conoces.";
+      }
+      const battery = Number(form.batteryHealth);
+      if (
+        form.batteryHealth !== "" &&
+        (!Number.isInteger(battery) || battery < 0 || battery > 100)
+      ) {
+        return "La batería debe ser un entero entre 0 y 100, o quedar vacía.";
       }
     }
-
     return "";
   }
 
-  function goNext() {
-    const validationError = validateCurrentStep();
-    if (validationError) {
-      setError(validationError);
-      return;
+  async function nextStep() {
+    const problem = validateStep();
+    if (problem) return setError(problem);
+    try {
+      await persistProgress(form.sessionId, toResponses(form));
+      if (step === 1 && form.objective) {
+        await recordEvent(form.sessionId, "ROUTE_SELECTED", "NEEDS", {
+          requestedRoute: form.objective,
+        });
+      }
+      setSaveState("saved");
+      setError("");
+      setStep((value) => Math.min(4, value + 1));
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (cause) {
+      setSaveState("error");
+      setError(cause instanceof Error ? cause.message : "No pudimos guardar el avance.");
     }
-
-    trackEvent("advisor_step_completed", form.sessionId, { step });
-    setError("");
-    setStep((current) => Math.min(4, current + 1));
-    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  function goBack() {
+  function previousStep() {
     setError("");
-    setStep((current) => Math.max(1, current - 1));
+    setStep((value) => Math.max(1, value - 1));
     window.scrollTo({ top: 0, behavior: "smooth" });
-  }
-
-  function resetGuide() {
-    const sessionId = createSessionId();
-    removeLocalValue(STORAGE_KEYS.advisorDraft);
-    removeLocalValue(STORAGE_KEYS.recommendation);
-    setForm({ ...emptyForm, sessionId });
-    setStep(1);
-    setError("");
-    trackEvent("advisor_started", sessionId, { restarted: true });
   }
 
   function toggleFailure(failure: DeviceFailure) {
@@ -312,70 +604,94 @@ export function AdvisorForm() {
     }));
   }
 
-  function submitGuide() {
-    setIsSubmitting(true);
+  async function submit() {
+    setSubmitting(true);
     setError("");
-
+    const functionality =
+      form.deviceOperation === "WORKING"
+        ? "FUNCTIONAL"
+        : form.deviceOperation === "NOT_WORKING"
+          ? "NOT_FUNCTIONAL"
+          : form.deviceOperation;
+    const overallCondition =
+      form.generalCondition === "WORN"
+        ? "FAIR"
+        : form.generalCondition === "DAMAGED"
+          ? "POOR"
+          : form.generalCondition;
     const rawInput = {
       profile: {
         sessionId: form.sessionId,
         objective: form.objective,
         budgetCop: Number(form.budgetCop),
         primaryUse: form.primaryUse,
-        acceptsCertifiedUsed: form.acceptsCertifiedUsed,
+        conditionPreference: form.conditionPreference,
+        preferredProductId,
         priority: form.priority,
         urgency: form.urgency,
       },
       currentDevice: form.hasCurrentDevice
         ? {
-            model: form.model.trim(),
-            storageGb: Number(form.storageGb),
-            batteryHealth: form.batteryHealth
-              ? Number(form.batteryHealth)
-              : undefined,
-            screenCondition: form.screenCondition,
-            cameraCondition: form.cameraCondition,
-            bodyCondition: form.bodyCondition,
+            model: form.model === "UNKNOWN" ? "Modelo no identificado" : form.model,
+            storageGb: form.storageGb === "UNKNOWN" ? null : Number(form.storageGb),
+            batteryHealth:
+              form.batteryHealth === "" ? undefined : Number(form.batteryHealth),
+            screenCondition: form.knownFailures.includes("SCREEN")
+              ? "DAMAGED"
+              : form.physicalCondition === "GOOD"
+                ? "GOOD"
+                : "UNKNOWN",
+            cameraCondition: form.knownFailures.includes("CAMERA")
+              ? "DAMAGED"
+              : form.physicalCondition === "GOOD"
+                ? "GOOD"
+                : "UNKNOWN",
+            bodyCondition: form.physicalCondition,
             knownFailures: form.knownFailures,
-            previousRepairs: form.previousRepairs,
+            previousRepairs: null,
+            functionality,
+            overallCondition,
             requiresTechnicalInspection: true,
           }
         : undefined,
     };
     const parsed = advisorInputSchema.safeParse(rawInput);
-
     if (!parsed.success) {
       setError(parsed.error.issues[0]?.message ?? "Revisa las respuestas ingresadas.");
-      setIsSubmitting(false);
+      setSubmitting(false);
       return;
     }
 
     try {
-      const recommendation = generateRecommendation(parsed.data, advisorCatalogs);
-      const record: RecommendationRecord = {
-        input: parsed.data,
-        recommendation,
-        generatedAt: new Date().toISOString(),
-        catalogRevision: advisorCatalogRevision,
-      };
-
-      saveLocalValue(STORAGE_KEYS.recommendation, record);
-      trackEvent("advisor_step_completed", form.sessionId, { step: 4 });
-      trackEvent("recommendation_generated", form.sessionId, {
-        option: recommendation.primaryOption,
-      });
-      router.push("/resultado");
-    } catch (error) {
-      setError(
-        error instanceof Error
-          ? error.message
-          : "No pudimos generar la recomendación. Revisa las respuestas e inténtalo de nuevo.",
+      const responses = toResponses(form);
+      await persistProgress(form.sessionId, responses);
+      await recordEvent(form.sessionId, "INFORMATION_CONFIRMED", "CONFIRMATION", {});
+      const response = await fetch(
+        `/api/sessions/${encodeURIComponent(form.sessionId)}/recommendation`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ input: parsed.data, responses, idempotencyKey: uuid() }),
+        },
       );
-      setIsSubmitting(false);
+      const payload = (await response.json()) as unknown;
+      if (!response.ok) {
+        throw new Error(
+          errorMessage(payload, "No fue posible generar una recomendación segura."),
+        );
+      }
+      router.push(`/resultado?session=${encodeURIComponent(form.sessionId)}`);
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "No pudimos generar la recomendación. Inténtalo de nuevo.",
+      );
+      setSubmitting(false);
     }
   }
 
-  if (!isReady) {
+  if (!ready) {
     return (
       <div className="mx-auto w-full max-w-5xl px-5 py-16 sm:px-8">
         <div className="h-[36rem] animate-pulse rounded-[2rem] bg-white/70" />
@@ -383,92 +699,149 @@ export function AdvisorForm() {
     );
   }
 
-  const progress = (step / 4) * 100;
+  if (!form.sessionId) {
+    return (
+      <div className="mx-auto flex w-full max-w-3xl flex-1 items-center px-5 py-20 sm:px-8">
+        <div className="w-full rounded-[2rem] border border-[color:var(--line)] bg-white p-8 text-center">
+          <h1 className="font-display text-4xl font-semibold">No pudimos abrir la guía.</h1>
+          <p className="mt-4 text-[color:var(--muted)]">{error}</p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="mt-7 rounded-full bg-black px-7 py-3 font-extrabold text-white"
+          >
+            Reintentar esta sesión
+          </button>
+          <Link
+            href="/piloto"
+            className="mt-4 block text-sm font-bold text-[color:var(--muted)] underline underline-offset-4"
+          >
+            Volver a los códigos del piloto
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  const participant = session?.participant
+    ? `${session.participant.code} · ${session.participant.universityLabel}`
+    : "Demostración local";
 
   return (
     <div className="mx-auto w-full max-w-5xl px-5 py-12 sm:px-8 lg:py-16">
-      <div className="mb-8 flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
+      <header className="mb-8 flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="eyebrow">Guía de decisión</p>
-          <h1 className="mt-3 font-display text-4xl font-semibold tracking-[-0.04em] text-[color:var(--ink)] sm:text-5xl">
-            Construyamos tu mejor ruta.
+          <p className="eyebrow">Guía de decisión · {participant}</p>
+          <h1 className="mt-3 font-display text-4xl font-semibold tracking-[-0.04em] sm:text-5xl">
+            Construyamos una ruta explicable.
           </h1>
+          <p className="mt-3 text-sm text-[color:var(--muted)]" aria-live="polite">
+            {saveState === "saving"
+              ? "Guardando avance en la base local…"
+              : saveState === "saved"
+                ? "Avance guardado en la base local."
+                : saveState === "error"
+                  ? "Hay cambios pendientes de guardar."
+                  : "La sesión no solicita datos personales."}
+          </p>
         </div>
-        <button
-          type="button"
-          onClick={resetGuide}
-          className="self-start text-sm font-bold text-[color:var(--muted)] underline decoration-[color:var(--line-strong)] underline-offset-4 hover:text-[color:var(--ink)] sm:self-auto"
-        >
-          Empezar de nuevo
-        </button>
-      </div>
+        {session?.modality === "pilot" ? (
+          <button
+            type="button"
+            onClick={() => void returnToPilot()}
+            disabled={submitting || saveState === "saving"}
+            className="self-start text-sm font-bold text-[color:var(--muted)] underline underline-offset-4 disabled:opacity-50 sm:self-auto"
+          >
+            Guardar y volver a códigos
+          </button>
+        ) : (
+          <Link
+            href="/guia"
+            className="self-start text-sm font-bold text-[color:var(--muted)] underline underline-offset-4 sm:self-auto"
+          >
+            Empezar otra sesión
+          </Link>
+        )}
+      </header>
 
       <div className="mb-6">
-        <div className="flex items-center justify-between text-xs font-black uppercase tracking-[0.14em] text-[color:var(--muted)]">
+        <div className="flex justify-between text-xs font-black uppercase tracking-[0.14em] text-[color:var(--muted)]">
           <span>Paso {step} de 4</span>
-          <span>{Math.round(progress)} %</span>
+          <span>{step * 25} %</span>
         </div>
         <div className="mt-3 h-2 overflow-hidden rounded-full bg-[color:var(--line)]">
           <div
-            className="h-full rounded-full bg-[color:var(--accent)] transition-[width] duration-300"
-            style={{ width: progress + "%" }}
+            className="h-full rounded-full bg-[color:var(--accent)] transition-[width]"
+            style={{ width: `${step * 25}%` }}
           />
         </div>
       </div>
 
       <section className="rounded-[2rem] border border-[color:var(--line)] bg-white p-5 shadow-[0_22px_65px_rgba(0,0,0,0.07)] sm:p-9">
-        {step === 1 && (
+        {step === 1 ? (
           <div>
-            <p className="text-sm font-bold text-[color:var(--accent)]">Tu necesidad</p>
-            <h2 className="mt-2 text-3xl font-extrabold tracking-[-0.035em] text-[color:var(--ink)]">
-              ¿Qué necesitas hacer con tu iPhone?
+            <p className="text-sm font-bold text-[color:var(--accent)]">A · Necesidad</p>
+            <h2 className="mt-2 text-3xl font-extrabold tracking-[-0.035em]">
+              ¿Qué necesitas resolver?
             </h2>
             <p className="mt-3 text-[color:var(--muted)]">
-              No necesitas tener la respuesta perfecta. Puedes elegir “no sé” y comparar.
+              Tu intención orienta la comparación; el motor evaluará las cuatro rutas.
             </p>
             <div className="mt-8 grid gap-3 md:grid-cols-2">
               {objectiveOptions.map((option) => (
                 <ChoiceButton
                   key={option.value}
+                  {...option}
                   active={form.objective === option.value}
-                  title={option.title}
-                  description={option.description}
-                  icon={option.icon}
                   onClick={() => selectObjective(option.value)}
                 />
               ))}
             </div>
+            <label className="mt-7 block">
+              <span className="font-bold">¿Para qué necesitas principalmente el equipo?</span>
+              <span className="ml-2 text-sm text-[color:var(--muted)]">sin datos personales</span>
+              <input
+                className={inputClass}
+                maxLength={120}
+                placeholder="Ejemplo: estudiar, trabajar y comunicarme"
+                value={form.devicePurpose}
+                onChange={(event) =>
+                  setForm((current) => ({ ...current, devicePurpose: event.target.value }))
+                }
+              />
+            </label>
           </div>
-        )}
+        ) : null}
 
-        {step === 2 && (
+        {step === 2 ? (
           <div>
-            <p className="text-sm font-bold text-[color:var(--accent)]">Tu contexto</p>
-            <h2 className="mt-2 text-3xl font-extrabold tracking-[-0.035em] text-[color:var(--ink)]">
-              ¿Qué debe respetar la recomendación?
+            <p className="text-sm font-bold text-[color:var(--accent)]">
+              B · Presupuesto y preferencias
+            </p>
+            <h2 className="mt-2 text-3xl font-extrabold tracking-[-0.035em]">
+              ¿Qué debe respetar la orientación?
             </h2>
             <div className="mt-8 grid gap-7 md:grid-cols-2">
               <label className="block md:col-span-2">
-                <span className="font-bold text-[color:var(--ink)]">Presupuesto máximo</span>
-                <span className="ml-2 text-sm text-[color:var(--muted)]">en pesos colombianos</span>
+                <span className="font-bold">Presupuesto máximo</span>
+                <span className="ml-2 text-sm text-[color:var(--muted)]">COP</span>
                 <input
-                  className={inputClassName}
+                  className={inputClass}
                   type="number"
-                  min="100000"
+                  min="1"
                   step="50000"
                   inputMode="numeric"
-                  placeholder="Ejemplo: 2500000"
+                  placeholder="Ejemplo: 1800000"
                   value={form.budgetCop}
                   onChange={(event) =>
                     setForm((current) => ({ ...current, budgetCop: event.target.value }))
                   }
                 />
               </label>
-
               <fieldset className="md:col-span-2">
-                <legend className="font-bold text-[color:var(--ink)]">Uso principal</legend>
-                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
-                  {primaryUseOptions.map((option) => (
+                <legend className="font-bold">Uso principal</legend>
+                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {useOptions.map((option) => (
                     <button
                       key={option.value}
                       type="button"
@@ -476,22 +849,21 @@ export function AdvisorForm() {
                       onClick={() =>
                         setForm((current) => ({ ...current, primaryUse: option.value }))
                       }
-                      className={
+                      className={`min-h-12 rounded-xl px-3 text-sm font-bold ${
                         form.primaryUse === option.value
-                          ? "min-h-12 rounded-xl border-2 border-[color:var(--accent)] bg-[color:var(--accent)] px-3 text-sm font-bold text-white"
-                          : "min-h-12 rounded-xl border border-[color:var(--line-strong)] bg-white px-3 text-sm font-bold text-[color:var(--ink)] hover:border-[color:var(--accent)]"
-                      }
+                          ? "border-2 border-[color:var(--accent)] bg-[color:var(--accent)] text-white"
+                          : "border border-[color:var(--line-strong)] hover:border-[color:var(--accent)]"
+                      }`}
                     >
                       {option.label}
                     </button>
                   ))}
                 </div>
               </fieldset>
-
-              <label className="block">
-                <span className="font-bold text-[color:var(--ink)]">Lo que más valoras</span>
+              <label>
+                <span className="font-bold">Atributo prioritario</span>
                 <select
-                  className={inputClassName}
+                  className={inputClass}
                   value={form.priority}
                   onChange={(event) =>
                     setForm((current) => ({
@@ -500,7 +872,7 @@ export function AdvisorForm() {
                     }))
                   }
                 >
-                  <option value="">Selecciona una prioridad</option>
+                  <option value="">Selecciona</option>
                   <option value="PRICE">Precio</option>
                   <option value="WARRANTY">Garantía</option>
                   <option value="PERFORMANCE">Rendimiento</option>
@@ -508,11 +880,10 @@ export function AdvisorForm() {
                   <option value="LONGEVITY">Vida útil</option>
                 </select>
               </label>
-
-              <label className="block">
-                <span className="font-bold text-[color:var(--ink)]">Cuándo lo necesitas</span>
+              <label>
+                <span className="font-bold">Urgencia</span>
                 <select
-                  className={inputClassName}
+                  className={inputClass}
                   value={form.urgency}
                   onChange={(event) =>
                     setForm((current) => ({
@@ -521,317 +892,284 @@ export function AdvisorForm() {
                     }))
                   }
                 >
-                  <option value="">Selecciona una opción</option>
-                  <option value="TODAY">Hoy</option>
-                  <option value="THIS_WEEK">Esta semana</option>
-                  <option value="THIS_MONTH">Este mes</option>
-                  <option value="EXPLORING">Solo estoy explorando</option>
+                  <option value="">Selecciona</option>
+                  <option value="TODAY">Inmediata</option>
+                  <option value="THIS_WEEK">Próxima</option>
+                  <option value="THIS_MONTH">Flexible</option>
+                  <option value="EXPLORING">Solo explorando</option>
                 </select>
               </label>
-
               <fieldset className="md:col-span-2">
-                <legend className="font-bold text-[color:var(--ink)]">
-                  ¿Aceptarías un usado certificado?
-                </legend>
-                <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                  <ChoiceButton
-                    active={form.acceptsCertifiedUsed === true}
-                    title="Sí, si tiene evidencia y garantía"
-                    onClick={() =>
-                      setForm((current) => ({ ...current, acceptsCertifiedUsed: true }))
-                    }
-                  />
-                  <ChoiceButton
-                    active={form.acceptsCertifiedUsed === false}
-                    title="No, prefiero un equipo nuevo"
-                    onClick={() =>
-                      setForm((current) => ({ ...current, acceptsCertifiedUsed: false }))
-                    }
-                  />
+                <legend className="font-bold">Preferencia de condición</legend>
+                <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                  {(
+                    [
+                      ["NEW", "Nuevo", "Solo con una oferta validada."],
+                      ["USED", "Usado", "Acepto inspección pendiente."],
+                      ["EITHER", "Indistinto", "Comparar ambas condiciones."],
+                    ] as const
+                  ).map(([value, title, description]) => (
+                    <ChoiceButton
+                      key={value}
+                      active={form.conditionPreference === value}
+                      title={title}
+                      description={description}
+                      onClick={() =>
+                        setForm((current) => ({
+                          ...current,
+                          conditionPreference: value,
+                        }))
+                      }
+                    />
+                  ))}
                 </div>
               </fieldset>
             </div>
           </div>
-        )}
+        ) : null}
 
-        {step === 3 && (
+        {step === 3 ? (
           <div>
-            <p className="text-sm font-bold text-[color:var(--accent)]">Tu equipo actual</p>
-            <h2 className="mt-2 text-3xl font-extrabold tracking-[-0.035em] text-[color:var(--ink)]">
+            <p className="text-sm font-bold text-[color:var(--accent)]">C · Equipo actual</p>
+            <h2 className="mt-2 text-3xl font-extrabold tracking-[-0.035em]">
               ¿Tienes un iPhone para revisar o entregar?
             </h2>
             <p className="mt-3 text-[color:var(--muted)]">
-              Esta información es preliminar y nunca reemplaza una inspección técnica.
+              Todo estado es declarado; no equivale a diagnóstico ni verificación de IMEI.
             </p>
-
             <div className="mt-7 grid gap-3 sm:grid-cols-2">
               <ChoiceButton
                 active={form.hasCurrentDevice === true}
-                title="Sí, tengo un equipo"
-                onClick={() =>
-                  setForm((current) => ({ ...current, hasCurrentDevice: true }))
-                }
+                title="Sí, tengo un iPhone"
+                onClick={() => setForm((current) => ({ ...current, hasCurrentDevice: true }))}
               />
               <ChoiceButton
                 active={form.hasCurrentDevice === false}
                 title="No tengo un equipo actual"
-                onClick={() =>
-                  setForm((current) => ({ ...current, hasCurrentDevice: false }))
-                }
+                onClick={() => setForm((current) => ({ ...current, hasCurrentDevice: false }))}
               />
             </div>
-
-            {form.hasCurrentDevice && (
+            {form.hasCurrentDevice ? (
               <div className="mt-8 grid gap-6 border-t border-[color:var(--line)] pt-8 md:grid-cols-2">
-                <label className="block">
-                  <span className="font-bold text-[color:var(--ink)]">Modelo</span>
+                <label>
+                  <span className="font-bold">Modelo declarado</span>
                   <select
-                    className={inputClassName}
+                    className={inputClass}
                     value={form.model}
                     onChange={(event) =>
                       setForm((current) => ({ ...current, model: event.target.value }))
                     }
                   >
-                    <option value="">Selecciona el modelo</option>
+                    <option value="">Selecciona</option>
                     {currentIPhoneModels.map((model) => (
-                      <option key={model} value={model}>
-                        {model}
-                      </option>
+                      <option key={model}>{model}</option>
                     ))}
+                    <option value="UNKNOWN">Otro / no sé el modelo</option>
                   </select>
                 </label>
-
-                <label className="block">
-                  <span className="font-bold text-[color:var(--ink)]">Capacidad</span>
+                <label>
+                  <span className="font-bold">Capacidad declarada</span>
                   <select
-                    className={inputClassName}
+                    className={inputClass}
                     value={form.storageGb}
                     onChange={(event) =>
                       setForm((current) => ({ ...current, storageGb: event.target.value }))
                     }
                   >
-                    <option value="">Selecciona la capacidad</option>
-                    <option value="64">64 GB</option>
-                    <option value="128">128 GB</option>
-                    <option value="256">256 GB</option>
-                    <option value="512">512 GB</option>
-                    <option value="1024">1 TB</option>
-                    <option value="2048">2 TB</option>
+                    <option value="">Selecciona</option>
+                    {[32, 64, 128, 256, 512, 1024, 2048].map((storage) => (
+                      <option key={storage} value={storage}>
+                        {storage === 1024 ? "1 TB" : storage === 2048 ? "2 TB" : `${storage} GB`}
+                      </option>
+                    ))}
+                    <option value="UNKNOWN">No conozco la capacidad</option>
                   </select>
                 </label>
-
-                <label className="block">
-                  <span className="font-bold text-[color:var(--ink)]">
-                    Salud de batería
-                  </span>
-                  <span className="ml-2 text-sm text-[color:var(--muted)]">opcional</span>
+                <label>
+                  <span className="font-bold">Batería declarada</span>
+                  <span className="ml-2 text-sm text-[color:var(--muted)]">opcional, 0–100 %</span>
                   <input
-                    className={inputClassName}
+                    className={inputClass}
                     type="number"
-                    min="1"
+                    min="0"
                     max="100"
-                    inputMode="numeric"
-                    placeholder="Ejemplo: 84"
+                    placeholder="Vacío si no la conoces"
                     value={form.batteryHealth}
                     onChange={(event) =>
-                      setForm((current) => ({
-                        ...current,
-                        batteryHealth: event.target.value,
-                      }))
+                      setForm((current) => ({ ...current, batteryHealth: event.target.value }))
                     }
                   />
                 </label>
-
-                <label className="block">
-                  <span className="font-bold text-[color:var(--ink)]">Pantalla</span>
+                <label>
+                  <span className="font-bold">Condición física</span>
                   <select
-                    className={inputClassName}
-                    value={form.screenCondition}
+                    className={inputClass}
+                    value={form.physicalCondition}
                     onChange={(event) =>
                       setForm((current) => ({
                         ...current,
-                        screenCondition: event.target.value as DeviceCondition,
+                        physicalCondition: event.target.value as BodyCondition,
                       }))
                     }
                   >
-                    <option value="UNKNOWN">No estoy seguro</option>
-                    <option value="GOOD">Buen estado</option>
-                    <option value="DAMAGED">Dañada</option>
-                  </select>
-                </label>
-
-                <label className="block">
-                  <span className="font-bold text-[color:var(--ink)]">Cámaras</span>
-                  <select
-                    className={inputClassName}
-                    value={form.cameraCondition}
-                    onChange={(event) =>
-                      setForm((current) => ({
-                        ...current,
-                        cameraCondition: event.target.value as DeviceCondition,
-                      }))
-                    }
-                  >
-                    <option value="UNKNOWN">No estoy seguro</option>
-                    <option value="GOOD">Buen estado</option>
-                    <option value="DAMAGED">Presentan fallas</option>
-                  </select>
-                </label>
-
-                <label className="block">
-                  <span className="font-bold text-[color:var(--ink)]">Carcasa</span>
-                  <select
-                    className={inputClassName}
-                    value={form.bodyCondition}
-                    onChange={(event) =>
-                      setForm((current) => ({
-                        ...current,
-                        bodyCondition: event.target.value as BodyCondition,
-                      }))
-                    }
-                  >
-                    <option value="UNKNOWN">No estoy seguro</option>
-                    <option value="GOOD">Buen estado</option>
+                    <option value="UNKNOWN">No la conozco</option>
+                    <option value="GOOD">Buena</option>
                     <option value="WORN">Con desgaste</option>
-                    <option value="DAMAGED">Dañada</option>
+                    <option value="DAMAGED">Con daño visible</option>
                   </select>
                 </label>
-
+                <label>
+                  <span className="font-bold">Funcionamiento</span>
+                  <select
+                    className={inputClass}
+                    value={form.deviceOperation}
+                    onChange={(event) =>
+                      setForm((current) => ({
+                        ...current,
+                        deviceOperation: event.target.value as Operation,
+                      }))
+                    }
+                  >
+                    <option value="UNKNOWN">No lo sé</option>
+                    <option value="WORKING">Funciona</option>
+                    <option value="PARTIAL">Funciona parcialmente</option>
+                    <option value="NOT_WORKING">No funciona</option>
+                  </select>
+                </label>
+                <label>
+                  <span className="font-bold">Estado general</span>
+                  <select
+                    className={inputClass}
+                    value={form.generalCondition}
+                    onChange={(event) =>
+                      setForm((current) => ({
+                        ...current,
+                        generalCondition: event.target.value as GeneralCondition,
+                      }))
+                    }
+                  >
+                    <option value="UNKNOWN">No lo sé</option>
+                    <option value="GOOD">Bueno</option>
+                    <option value="WORN">Con desgaste</option>
+                    <option value="DAMAGED">Dañado</option>
+                  </select>
+                </label>
                 <fieldset className="md:col-span-2">
-                  <legend className="font-bold text-[color:var(--ink)]">
-                    Fallas conocidas
-                  </legend>
+                  <legend className="font-bold">Fallas declaradas</legend>
+                  <p className="mt-1 text-sm text-[color:var(--muted)]">
+                    Déjalas sin marcar si no las conoces.
+                  </p>
                   <div className="mt-3 flex flex-wrap gap-2">
-                    {failureOptions.map((failure) => (
-                      <button
-                        type="button"
-                        key={failure.value}
-                        aria-pressed={form.knownFailures.includes(failure.value)}
-                        onClick={() => toggleFailure(failure.value)}
-                        className={
-                          form.knownFailures.includes(failure.value)
-                            ? "rounded-full bg-[color:var(--accent)] px-4 py-2 text-sm font-bold text-white"
-                            : "rounded-full border border-[color:var(--line-strong)] bg-white px-4 py-2 text-sm font-bold text-[color:var(--ink)] hover:border-[color:var(--accent)]"
-                        }
-                      >
-                        {failure.label}
-                      </button>
-                    ))}
-                  </div>
-                </fieldset>
-
-                <fieldset className="md:col-span-2">
-                  <legend className="font-bold text-[color:var(--ink)]">
-                    ¿Ha tenido reparaciones anteriores?
-                  </legend>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {[
-                      { label: "Sí", value: true },
-                      { label: "No", value: false },
-                      { label: "No lo sé", value: null },
-                    ].map((option) => (
-                      <button
-                        type="button"
-                        key={option.label}
-                        aria-pressed={form.previousRepairs === option.value}
-                        onClick={() =>
-                          setForm((current) => ({
-                            ...current,
-                            previousRepairs: option.value,
-                          }))
-                        }
-                        className={
-                          form.previousRepairs === option.value
-                            ? "rounded-full bg-[color:var(--accent)] px-4 py-2 text-sm font-bold text-white"
-                            : "rounded-full border border-[color:var(--line-strong)] bg-white px-4 py-2 text-sm font-bold text-[color:var(--ink)] hover:border-[color:var(--accent)]"
-                        }
-                      >
-                        {option.label}
-                      </button>
-                    ))}
+                    {failureOptions.map((failure) => {
+                      const active = form.knownFailures.includes(failure.value);
+                      return (
+                        <button
+                          key={failure.value}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => toggleFailure(failure.value)}
+                          className={`rounded-full px-5 py-3 text-sm font-bold ${
+                            active
+                              ? "bg-black text-white"
+                              : "border border-[color:var(--line-strong)] hover:border-black"
+                          }`}
+                        >
+                          {failure.label}
+                        </button>
+                      );
+                    })}
                   </div>
                 </fieldset>
               </div>
-            )}
+            ) : null}
           </div>
-        )}
+        ) : null}
 
-        {step === 4 && (
+        {step === 4 ? (
           <div>
-            <p className="text-sm font-bold text-[color:var(--accent)]">Revisión</p>
-            <h2 className="mt-2 text-3xl font-extrabold tracking-[-0.035em] text-[color:var(--ink)]">
-              Todo listo para comparar.
+            <p className="text-sm font-bold text-[color:var(--accent)]">D · Confirmación</p>
+            <h2 className="mt-2 text-3xl font-extrabold tracking-[-0.035em]">
+              Revisa antes de comparar.
             </h2>
             <p className="mt-3 text-[color:var(--muted)]">
-              Procesaremos las respuestas con reglas explícitas y precios referenciales.
+              Puedes volver sin perder respuestas. El servidor evaluará las cuatro rutas.
             </p>
-
-            <dl className="mt-8 grid gap-px overflow-hidden rounded-2xl border border-[color:var(--line)] bg-[color:var(--line)] sm:grid-cols-2">
+            <dl className="mt-8 grid gap-px overflow-hidden rounded-3xl border border-[color:var(--line)] bg-[color:var(--line)] sm:grid-cols-2">
               {[
-                ["Objetivo", objectiveOptions.find((item) => item.value === form.objective)?.title],
-                ["Presupuesto", "$" + Number(form.budgetCop).toLocaleString("es-CO")],
+                ["Necesidad", form.objective ? objectiveLabels[form.objective] : "—"],
+                ["Propósito", form.devicePurpose],
                 [
-                  "Acepta usado certificado",
-                  form.acceptsCertifiedUsed ? "Sí" : "No",
+                  "Presupuesto",
+                  Number(form.budgetCop).toLocaleString("es-CO", {
+                    style: "currency",
+                    currency: "COP",
+                    maximumFractionDigits: 0,
+                  }),
+                ],
+                [
+                  "Preferencia",
+                  form.conditionPreference ? preferenceLabels[form.conditionPreference] : "—",
                 ],
                 ["Equipo actual", form.hasCurrentDevice ? form.model : "No registrado"],
+                [
+                  "Capacidad",
+                  !form.hasCurrentDevice
+                    ? "No aplica"
+                    : form.storageGb === "UNKNOWN"
+                      ? "Desconocida"
+                      : `${form.storageGb} GB`,
+                ],
               ].map(([label, value]) => (
                 <div key={label} className="bg-white p-5">
-                  <dt className="text-xs font-black uppercase tracking-[0.12em] text-[color:var(--muted)]">
+                  <dt className="text-xs font-black uppercase tracking-[0.13em] text-[color:var(--muted)]">
                     {label}
                   </dt>
-                  <dd className="mt-2 font-extrabold text-[color:var(--ink)]">{value}</dd>
+                  <dd className="mt-2 font-extrabold">{value}</dd>
                 </div>
               ))}
             </dl>
-
             <div className="mt-6 rounded-2xl bg-[color:var(--surface)] p-5 text-sm leading-6 text-[color:var(--muted)]">
-              No guardamos IMEI, documentos, datos financieros ni contraseñas. La información
-              permanece temporalmente en este navegador durante la validación local.
+              El motor no diagnostica, no reserva inventario y no promete una retoma. Si
+              falta evidencia, la ruta quedará condicionada o no evaluable.
             </div>
           </div>
-        )}
+        ) : null}
 
-        {error && (
-          <p
-            role="alert"
-            className="mt-6 rounded-2xl border border-black bg-neutral-100 px-4 py-3 text-sm font-semibold text-black"
-          >
+        {error ? (
+          <p role="alert" className="mt-7 rounded-2xl border border-black p-4 text-sm font-bold">
             {error}
           </p>
-        )}
+        ) : null}
 
-        <div className="mt-9 flex flex-col-reverse gap-3 border-t border-[color:var(--line)] pt-6 sm:flex-row sm:items-center sm:justify-between">
+        <div className="mt-9 flex flex-col-reverse gap-3 border-t border-[color:var(--line)] pt-6 sm:flex-row sm:justify-between">
           {step > 1 ? (
             <button
               type="button"
-              onClick={goBack}
-              className="min-h-12 rounded-full border border-[color:var(--line-strong)] bg-white px-6 font-bold text-[color:var(--ink)] hover:border-[color:var(--accent)]"
+              onClick={previousStep}
+              disabled={submitting}
+              className="min-h-12 rounded-full border border-[color:var(--line-strong)] px-6 font-bold"
             >
-              ← Volver
+              Volver
             </button>
           ) : (
-            <span className="text-sm text-[color:var(--muted)]">
-              Tus respuestas se guardan en este navegador.
-            </span>
+            <span />
           )}
-
           {step < 4 ? (
             <button
               type="button"
-              onClick={goNext}
-              className="min-h-12 rounded-full bg-[color:var(--ink)] px-7 font-extrabold text-white transition hover:-translate-y-0.5 hover:bg-[color:var(--accent-hover)]"
+              onClick={() => void nextStep()}
+              className="min-h-12 rounded-full bg-black px-8 font-extrabold text-white"
             >
-              Continuar →
+              Guardar y continuar
             </button>
           ) : (
             <button
               type="button"
-              onClick={submitGuide}
-              disabled={isSubmitting}
-              className="min-h-12 rounded-full bg-[color:var(--accent)] px-7 font-extrabold text-white transition hover:-translate-y-0.5 hover:bg-[color:var(--accent-hover)] disabled:cursor-wait disabled:opacity-60"
+              onClick={() => void submit()}
+              disabled={submitting}
+              className="min-h-12 rounded-full bg-[color:var(--accent)] px-8 font-extrabold text-white disabled:opacity-60"
             >
-              {isSubmitting ? "Comparando alternativas…" : "Ver mi recomendación →"}
+              {submitting ? "Comparando cuatro rutas…" : "Generar recomendación"}
             </button>
           )}
         </div>

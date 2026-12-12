@@ -1,4 +1,8 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
+import { PageViewTracker } from "@/components/analytics/page-view-tracker";
+import { FloatingAiAssistant } from "@/components/assistant/floating-ai-assistant";
+import { FloatingWhatsAppButton } from "@/components/ui/floating-whatsapp-button";
 import { SiteFooter } from "@/components/ui/site-footer";
 import { SiteHeader } from "@/components/ui/site-header";
 import "./globals.css";
@@ -9,7 +13,7 @@ export const metadata: Metadata = {
     template: "%s | DirectPhone Co",
   },
   description:
-    "Encuentra tu mejor actualización entre iPhone 13 y iPhone 18 Pro Max con precios aproximados y una recomendación explicada.",
+    "Compara compra nueva, compra usada, reparación y retoma con reglas explicables y precios trazables o pendientes.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
@@ -19,6 +23,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <SiteHeader />
         <div className="flex flex-1 flex-col">{children}</div>
         <SiteFooter />
+        <FloatingAiAssistant />
+        <FloatingWhatsAppButton />
+        <Suspense fallback={null}>
+          <PageViewTracker />
+        </Suspense>
       </body>
     </html>
   );

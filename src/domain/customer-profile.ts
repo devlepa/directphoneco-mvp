@@ -1,6 +1,14 @@
 export type CustomerObjective = "BUY" | "REPAIR" | "TRADE_IN" | "UNSURE";
 
-export type PrimaryUse = "BASIC" | "STUDY" | "WORK" | "CAMERA" | "GAMING";
+export type ConditionPreference = "NEW" | "USED" | "EITHER";
+
+export type PrimaryUse =
+  | "BASIC"
+  | "STUDY"
+  | "WORK"
+  | "CAMERA"
+  | "GAMING"
+  | "OTHER";
 
 export type CustomerPriority =
   | "PRICE"
@@ -20,7 +28,9 @@ export type CustomerProfile = {
   objective: CustomerObjective;
   budgetCop: number;
   primaryUse: PrimaryUse;
-  acceptsCertifiedUsed: boolean;
+  conditionPreference: ConditionPreference;
+  /** A soft preference coming from a catalog detail page, never a constraint. */
+  preferredProductId?: string;
   priority: CustomerPriority;
   urgency: CustomerUrgency;
 };
