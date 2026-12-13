@@ -18,7 +18,7 @@ export function GlobalPurchaseCta() {
           path: pathname,
         })
       }
-      className="rounded-full bg-[color:var(--ink)] px-3 py-2.5 text-xs font-black text-white transition hover:-translate-y-0.5 hover:bg-[color:var(--accent-hover)] sm:px-4 sm:text-sm"
+      className="shrink-0 rounded-full bg-[color:var(--ink)] px-3 py-2.5 text-xs font-black text-white transition hover:-translate-y-0.5 hover:bg-[color:var(--accent-hover)] sm:px-4 sm:text-sm"
     >
       <span className="sm:hidden">Comprar</span>
       <span className="hidden sm:inline">Simular compra</span>

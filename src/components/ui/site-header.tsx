@@ -6,7 +6,7 @@ import { GlobalPurchaseCta } from "@/components/purchase/global-purchase-cta";
 export function SiteHeader() {
   return (
     <header className="sticky top-0 z-50 border-b border-[color:var(--line)] bg-[color:var(--canvas)]/90 backdrop-blur-xl">
-      <div className="mx-auto flex min-h-16 w-full max-w-7xl items-center justify-between gap-3 px-4 py-2 sm:min-h-18 sm:px-8">
+      <div className="mx-auto flex min-h-16 w-full max-w-7xl flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-2 sm:min-h-18 sm:px-8 lg:flex-nowrap">
         <Link
           href="/"
           className="group flex shrink-0 items-center gap-3 rounded-full focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[color:var(--accent)]"
@@ -27,25 +27,42 @@ export function SiteHeader() {
           </span>
         </Link>
 
-        <nav className="flex min-w-0 items-center gap-1 sm:gap-2" aria-label="Navegación principal">
+        <nav
+          className="order-3 flex w-full min-w-0 items-center gap-1 overflow-x-auto pb-1 [scrollbar-width:none] sm:gap-2 lg:order-none lg:w-auto lg:pb-0 [&::-webkit-scrollbar]:hidden"
+          aria-label="Navegación principal"
+        >
+          <Link
+            href="/catalogo"
+            className="shrink-0 rounded-full px-2.5 py-2 text-xs font-bold text-[color:var(--muted)] transition hover:bg-white hover:text-[color:var(--ink)] sm:px-3 sm:text-sm"
+          >
+            Catálogo
+          </Link>
+          <Link
+            href="/guia"
+            className="shrink-0 rounded-full border border-[color:var(--line-strong)] px-3 py-2.5 text-xs font-bold text-[color:var(--ink)] transition hover:-translate-y-0.5 hover:border-black hover:bg-white sm:px-4 sm:text-sm"
+          >
+            <span className="lg:hidden">Motor</span>
+            <span className="hidden lg:inline">Motor de decisión</span>
+          </Link>
           <Link
             href="/piloto"
-            className="hidden rounded-full px-2.5 py-2 text-xs font-bold text-[color:var(--muted)] transition hover:bg-white hover:text-[color:var(--ink)] sm:inline-flex sm:px-4 sm:text-sm"
+            className="shrink-0 rounded-full px-2.5 py-2 text-xs font-bold text-[color:var(--muted)] transition hover:bg-white hover:text-[color:var(--ink)] sm:px-3 sm:text-sm"
           >
-            Modo piloto
+            <span className="lg:hidden">Piloto</span>
+            <span className="hidden lg:inline">Modo piloto</span>
           </Link>
           <Link
             href="/#como-funciona"
-            className="hidden rounded-full px-4 py-2 text-sm font-semibold text-[color:var(--muted)] transition hover:bg-white hover:text-[color:var(--ink)] lg:inline-flex"
+            className="hidden shrink-0 rounded-full px-3 py-2 text-sm font-semibold text-[color:var(--muted)] transition hover:bg-white hover:text-[color:var(--ink)] xl:inline-flex"
           >
             Cómo funciona
           </Link>
           <Link
-            href="/guia"
-            className="rounded-full border border-[color:var(--line-strong)] px-3 py-2.5 text-xs font-bold text-[color:var(--ink)] transition hover:-translate-y-0.5 hover:border-black hover:bg-white sm:px-4 sm:text-sm"
+            href="/admin"
+            className="shrink-0 rounded-full px-2.5 py-2 text-xs font-bold text-[color:var(--muted)] transition hover:bg-white hover:text-[color:var(--ink)] sm:px-3 sm:text-sm"
           >
-            <span className="sm:hidden">Guía</span>
-            <span className="hidden sm:inline">Probar la guía</span>
+            <span className="lg:hidden">Admin</span>
+            <span className="hidden lg:inline">Administración</span>
           </Link>
           <Suspense fallback={null}>
             <GlobalPurchaseCta />
