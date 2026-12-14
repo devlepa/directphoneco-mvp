@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { recommendationInputSchema } from "@/server/pilot/schemas";
+import {
+  completeResponsesSchema,
+  recommendationInputSchema,
+} from "@/server/pilot/schemas";
 import {
   generateRecommendationRequestSchema,
   generateServerRecommendation,
@@ -94,6 +97,30 @@ test("rechaza una bitácora con presupuesto distinto al usado por el motor", () 
       schemaVersion: "1.0.0",
     },
     idempotencyKey: "22222222-2222-4222-8222-222222222222",
+  });
+
+  test("acepta una bitácora que omite el equipo actual", () => {
+    const result = generateRecommendationRequestSchema.safeParse({
+      input,
+      responses: {
+        ...responses,
+        hasCurrentIphone: null,
+      },
+      idempotencyKey: "33333333-3333-4333-8333-333333333333",
+    });
+
+    test("rechaza completar reparación o retoma sin iPhone actual", () => {
+      for (const routeRequested of ["REPAIR", "TRADE_IN"] as const) {
+        const result = completeResponsesSchema.safeParse({
+          ...responses,
+          routeRequested,
+          hasCurrentIphone: false,
+        });
+        assert.equal(result.success, false);
+      }
+    });
+
+    assert.equal(result.success, true);
   });
 
   assert.equal(result.success, false);

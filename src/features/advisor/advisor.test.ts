@@ -171,6 +171,68 @@ test("RF-16: elige un usado aprobado compatible con el presupuesto", () => {
   assert.equal(used.status, "CONDITIONAL");
 });
 
+test("usuarios Android o de primer iPhone pueden comparar compras sin equipo anterior", () => {
+  const result = generateRecommendation(
+    {
+      profile: profile({
+        objective: "BUY",
+        budgetCop: 3_000_000,
+        conditionPreference: "NEW",
+      }),
+    },
+    catalogs,
+  );
+
+  assert.equal(comparison(result, "BUY_NEW").status, "RECOMMENDED");
+  assert.equal(comparison(result, "BUY_USED").status, "CONDITIONAL");
+  assert.equal(comparison(result, "REPAIR").status, "NOT_EVALUABLE");
+  assert.equal(comparison(result, "TRADE_IN").status, "NOT_EVALUABLE");
+});
+
+test("omitir el equipo actual mantiene las compras evaluables y las rutas actuales pendientes", () => {
+  const parsed = advisorInputSchema.safeParse({
+    profile: profile({ objective: "UNSURE" }),
+  });
+
+  test("reparación y retoma sin iPhone actual quedan inválidas en el contrato", () => {
+    for (const objective of ["REPAIR", "TRADE_IN"] as const) {
+      const result = advisorInputSchema.safeParse({
+        profile: profile({ objective }),
+      });
+      assert.equal(result.success, false);
+    }
+  });
+
+  test("comprador que ya posee iPhone conserva comparación con jerarquía", () => {
+    const result = generateRecommendation(
+      {
+        profile: profile({
+          objective: "BUY",
+          budgetCop: 3_000_000,
+        }),
+        currentDevice,
+      },
+      catalogs,
+    );
+
+    assert.equal(comparison(result, "BUY_NEW").status, "RECOMMENDED");
+    assert.equal(comparison(result, "BUY_USED").status, "CONDITIONAL");
+  });
+  assert.equal(parsed.success, true);
+  if (!parsed.success) return;
+
+  const result = generateRecommendation(parsed.data, catalogs);
+  assert.ok(
+    ["BUY_NEW", "BUY_USED"].every(
+      (route) =>
+        comparison(result, route as "BUY_NEW" | "BUY_USED").status !==
+        "NOT_EVALUABLE",
+    ),
+  );
+  assert.equal(comparison(result, "REPAIR").status, "NOT_EVALUABLE");
+  assert.equal(comparison(result, "TRADE_IN").status, "NOT_EVALUABLE");
+});
+
 test("RF-16: prioriza nuevo con garantía cuando existe oferta validada", () => {
   const result = generateRecommendation(
     {
@@ -384,9 +446,15 @@ test("RF-16: una ruta solicitada sobre presupuesto no vence una alternativa comp
   assert.equal(result.requestedRoute, "BUY_NEW");
   assert.equal(comparison(result, "BUY_NEW").status, "NOT_ELIGIBLE");
   assert.equal(comparison(result, "BUY_NEW").eligible, false);
-  assert.ok(comparison(result, "BUY_NEW").restrictions.some((item) => item.includes("presupuesto")));
   assert.ok(
-    comparison(result, "BUY_NEW").reasons.some((item) => item.includes("faltan")),
+    comparison(result, "BUY_NEW").restrictions.some(
+      (item) => item.includes("aporte"),
+    ),
+  );
+  assert.ok(
+    comparison(result, "BUY_NEW").reasons.some(
+      (item) => item.includes("supera"),
+    ),
   );
   assert.equal(result.primaryRoute, "BUY_USED");
 });
@@ -404,7 +472,7 @@ test("RF-16: una compra sin referencias dentro del presupuesto queda descartada"
   assert.equal(used.eligible, false);
   assert.equal(used.productId, "used-13");
   assert.equal(used.priceCop, 1_100_000);
-  assert.ok(used.reasons.some((item) => item.includes("faltan $ 200.000")));
+  assert.ok(used.reasons.some((item) => item.includes("supera el presupuesto")));
   assert.ok(
     used.restrictions.some(
       (item) => item.includes("$ 200.000") && item.includes("adicionales"),
@@ -489,6 +557,9 @@ test("RF-16: valida presupuesto positivo y batería entre cero y cien", () => {
   const invalidBudget = advisorInputSchema.safeParse({
     profile: profile({ budgetCop: 0 }),
   });
+  const overLimit = advisorInputSchema.safeParse({
+    profile: profile({ budgetCop: 30_000_001 }),
+  });
   const invalidBattery = advisorInputSchema.safeParse({
     profile: profile(),
     currentDevice: { ...currentDevice, batteryHealth: 101 },
@@ -505,6 +576,7 @@ test("RF-16: valida presupuesto positivo y batería entre cero y cien", () => {
     assert.equal(valid.data.currentDevice?.functionality, "UNKNOWN");
   }
   assert.equal(invalidBudget.success, false);
+  assert.equal(overLimit.success, false);
   assert.equal(invalidBattery.success, false);
   assert.equal(invalidPreference.success, false);
 });

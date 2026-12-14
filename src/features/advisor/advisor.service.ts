@@ -330,11 +330,12 @@ function evaluateProductRoute<Route extends ProductRoute>(
       ],
       reasons: [
         `La referencia más económica de esta ruta es ${product.model} ${product.storageGb} GB y cuesta ${formatCop(product.priceCop!)}.`,
-        `No es viable con el presupuesto actual porque faltan ${formatCop(missingCop)}.`,
+        `La referencia supera el presupuesto declarado por ${formatCop(missingCop)}.`,
         ...(upgradeReason ? [upgradeReason] : []),
       ],
       restrictions: [
-        `No se puede tomar esta referencia con el presupuesto declarado; se necesitarían ${formatCop(missingCop)} adicionales.`,
+        `La recomendación canónica no considera esta referencia económicamente elegible; para explorarla se necesitarían ${formatCop(missingCop)} adicionales.`,
+        "Puedes registrar una intención de compra si confirmas expresamente ese aporte.",
       ],
       risks: [
         "El precio de catálogo es referencial y no constituye una oferta definitiva.",

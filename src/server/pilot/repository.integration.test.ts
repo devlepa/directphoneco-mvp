@@ -11,6 +11,7 @@ import { catalogMetadata, catalogOffers } from "@/data/catalog";
 import { PilotDomainError } from "./errors";
 import { PilotRepository } from "./repository";
 import {
+  createSimulatedPurchaseRequestSchema,
   participantCodeSchema,
   progressResponsesSchema,
   recommendationInputSchema,
@@ -518,6 +519,43 @@ describe("PilotRepository integration", () => {
     repository.close();
   });
 
+  it("invalida la recomendación al cambiar el objetivo del cuestionario", () => {
+    const { repository } = createTestRepository();
+    const session = repository.createOrResumeSession({
+      modality: "demo",
+      clientRequestId: randomUUID(),
+      appVersion: "test",
+      restartIncomplete: false,
+    });
+    repository.saveProgress(session.session.id, {
+      idempotencyKey: randomUUID(),
+      responses: completeResponses(),
+      recommendation: recommendation(),
+    });
+
+    repository.saveProgress(session.session.id, {
+      idempotencyKey: randomUUID(),
+      responses: {
+        routeRequested: "REPAIR",
+        hasCurrentIphone: true,
+        currentModel: "iPhone 13",
+        currentStorageGb: 128,
+        physicalCondition: "GOOD",
+        batteryDeclared: 82,
+        declaredProblems: ["BATTERY"],
+        deviceOperation: "WORKING",
+        generalCondition: "GOOD",
+        schemaVersion: "1.0.0",
+      },
+    });
+
+    const edited = repository.requireSessionProgress(session.session.id);
+    assert.equal(edited.responses?.routeRequested, "REPAIR");
+    assert.equal(edited.responses?.hasCurrentIphone, true);
+    assert.equal(edited.recommendation, null);
+    repository.close();
+  });
+
   it("protege cada guardado con idempotencia y rechaza reutilizar la clave", () => {
     const { repository } = createTestRepository();
     const session = repository.createOrResumeSession({
@@ -891,6 +929,7 @@ describe("PilotRepository integration", () => {
       appVersion: "test",
       restartIncomplete: false,
     });
+
     repository.saveProgress(session.session.id, {
       idempotencyKey: randomUUID(),
       responses: completeResponses(),
@@ -905,6 +944,7 @@ describe("PilotRepository integration", () => {
       productId: newProduct.id,
       source: "RECOMMENDATION_PRIMARY",
       sessionId: session.session.id,
+      budgetConfirmed: true,
       idempotencyKey: randomUUID(),
     });
     assert.equal(primary.created, true);
@@ -914,6 +954,7 @@ describe("PilotRepository integration", () => {
       productId: usedProduct.id,
       source: "RECOMMENDATION_ALTERNATIVE",
       sessionId: session.session.id,
+      budgetConfirmed: true,
       idempotencyKey: randomUUID(),
     });
     assert.equal(alternative.created, true);
@@ -925,6 +966,7 @@ describe("PilotRepository integration", () => {
           productId: usedProduct.id,
           source: "RECOMMENDATION_PRIMARY",
           sessionId: session.session.id,
+          budgetConfirmed: true,
           idempotencyKey: randomUUID(),
         }),
       (error: unknown) =>
@@ -936,11 +978,73 @@ describe("PilotRepository integration", () => {
           productId: newProduct.id,
           source: "RECOMMENDATION_ALTERNATIVE",
           sessionId: session.session.id,
+          budgetConfirmed: true,
           idempotencyKey: randomUUID(),
         }),
       (error: unknown) =>
         error instanceof PilotDomainError && error.code === "PURCHASE_NOT_ALLOWED",
     );
+    repository.close();
+  });
+
+  it("permite explorar una referencia por encima del presupuesto con confirmación expresa", () => {
+    const { repository } = createTestRepository();
+    const recommendation = catalogRecommendation();
+    const usedProduct = catalogOffers.find(
+      (product) => product.condition === "USED",
+    );
+    assert.ok(usedProduct);
+    const usedAlternative = recommendation.alternativesEvaluated.find(
+      (alternative) => alternative.route === "BUY_USED",
+    );
+    assert.ok(usedAlternative);
+    usedAlternative.status = "not_eligible";
+    usedAlternative.reasons = [
+      "La referencia supera el presupuesto declarado.",
+    ];
+    usedAlternative.restrictions = [
+      "Puedes explorar esta referencia si confirmas el aporte adicional.",
+    ];
+
+    const session = repository.createOrResumeSession({
+      modality: "demo",
+      clientRequestId: randomUUID(),
+      appVersion: "test",
+      restartIncomplete: false,
+    });
+    repository.saveProgress(session.session.id, {
+      idempotencyKey: randomUUID(),
+      responses: {
+        ...completeResponses(),
+        budgetCop: usedProduct.priceCop - 1,
+      },
+      recommendation,
+    });
+
+    const request = {
+      productId: usedProduct.id,
+      source: "RECOMMENDATION_ALTERNATIVE" as const,
+      sessionId: session.session.id,
+      idempotencyKey: randomUUID(),
+    };
+    assert.equal(
+      createSimulatedPurchaseRequestSchema.safeParse(request).success,
+      true,
+    );
+    assert.throws(
+      () => repository.createSimulatedPurchase(request),
+      (error: unknown) =>
+        error instanceof PilotDomainError &&
+        error.code === "PURCHASE_BUDGET_CONFIRMATION_REQUIRED",
+    );
+
+    const confirmed = repository.createSimulatedPurchase({
+      ...request,
+      budgetConfirmed: true,
+    });
+    assert.equal(confirmed.created, true);
+    assert.equal(confirmed.purchase.source, "RECOMMENDATION_ALTERNATIVE");
+    assert.equal(confirmed.purchase.priceCop, usedProduct.priceCop);
     repository.close();
   });
 
@@ -970,6 +1074,7 @@ describe("PilotRepository integration", () => {
           productId: product.id,
           source: "RECOMMENDATION_PRIMARY",
           sessionId: session.session.id,
+          budgetConfirmed: true,
           idempotencyKey: randomUUID(),
         }),
       (error: unknown) =>
@@ -1095,6 +1200,7 @@ describe("PilotRepository integration", () => {
             ? "RECOMMENDATION_ALTERNATIVE"
             : "RECOMMENDATION_PRIMARY",
           sessionId: session.session.id,
+          budgetConfirmed: true,
           idempotencyKey: randomUUID(),
         });
       }

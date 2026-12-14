@@ -7,6 +7,7 @@ import {
   recordCommerceEvent,
 } from "@/lib/commerce-analytics";
 import { formatCop } from "@/lib/currency";
+import { additionalBudgetCop } from "@/lib/purchase-simulation";
 
 export type SimulatedPurchaseSource =
   | "PRODUCT_DETAIL"
@@ -38,6 +39,7 @@ type SimulatedPurchaseButtonProps = {
   product: SimulatedProduct;
   source: SimulatedPurchaseSource;
   sessionId?: string;
+  budgetCop?: number;
   label?: string;
   className?: string;
 };
@@ -65,6 +67,7 @@ export function SimulatedPurchaseButton({
   product,
   source,
   sessionId,
+  budgetCop,
   label = "Simular compra",
   className = "inline-flex min-h-12 items-center justify-center rounded-full bg-black px-7 font-black text-white transition hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-60",
 }: SimulatedPurchaseButtonProps) {
@@ -77,6 +80,7 @@ export function SimulatedPurchaseButton({
   const [open, setOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [budgetConfirmed, setBudgetConfirmed] = useState(false);
   const [purchase, setPurchase] = useState<SimulatedPurchase | null>(null);
 
   useEffect(() => {
@@ -118,6 +122,11 @@ export function SimulatedPurchaseButton({
   }
 
   async function confirmPurchase() {
+    const additionalCop = additionalBudgetCop(product.priceCop, budgetCop);
+    if (additionalCop > 0 && !budgetConfirmed) {
+      setError("Confirma expresamente el aporte adicional requerido.");
+      return;
+    }
     setSubmitting(true);
     setError("");
     idempotencyKey.current ??= crypto.randomUUID();
@@ -135,6 +144,7 @@ export function SimulatedPurchaseButton({
           source,
           visitorId,
           ...(sessionId ? { sessionId } : {}),
+          ...(additionalCop > 0 ? { budgetConfirmed: true } : {}),
           idempotencyKey: idempotencyKey.current,
         }),
       });
@@ -275,6 +285,29 @@ export function SimulatedPurchaseButton({
                 </ul>
               </div>
 
+              {additionalBudgetCop(product.priceCop, budgetCop) > 0 ? (
+                <div className="mt-6 rounded-2xl border border-amber-300 bg-amber-50 p-5 text-amber-950">
+                  <p className="font-extrabold">Aporte adicional requerido</p>
+                  <p className="mt-2 text-sm leading-6">
+                    Esta referencia cuesta{" "}
+                    {formatCop(additionalBudgetCop(product.priceCop, budgetCop))} más
+                    que el presupuesto declarado.
+                  </p>
+                  <label className="mt-4 flex cursor-pointer items-start gap-3 text-sm font-bold leading-6">
+                    <input
+                      type="checkbox"
+                      checked={budgetConfirmed}
+                      onChange={(event) => setBudgetConfirmed(event.target.checked)}
+                      className="mt-1 size-5 accent-black"
+                    />
+                    <span>
+                      Confirmo que conozco el aporte adicional y quiero registrar esta
+                      intención de compra.
+                    </span>
+                  </label>
+                </div>
+              ) : null}
+
               {error ? (
                 <p
                   role="alert"
@@ -296,7 +329,11 @@ export function SimulatedPurchaseButton({
                 <button
                   type="button"
                   onClick={() => void confirmPurchase()}
-                  disabled={submitting}
+                  disabled={
+                    submitting ||
+                    (additionalBudgetCop(product.priceCop, budgetCop) > 0 &&
+                      !budgetConfirmed)
+                  }
                   className="min-h-12 rounded-full bg-black px-7 font-extrabold text-white hover:bg-neutral-800 disabled:cursor-wait disabled:opacity-60"
                 >
                   {submitting

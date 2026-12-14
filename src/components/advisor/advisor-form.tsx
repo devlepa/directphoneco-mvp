@@ -14,10 +14,25 @@ import type {
 import type { BodyCondition, DeviceFailure } from "@/domain/device";
 import { advisorInputSchema } from "@/features/advisor/advisor.schema";
 import { hasCommonContactOrIdentifierPattern } from "@/lib/privacy";
+import {
+  formatBudgetInput,
+  parseBudgetInput,
+  requiresCurrentIphone,
+} from "@/lib/advisor-form-state";
 
 type Operation = "WORKING" | "PARTIAL" | "NOT_WORKING" | "UNKNOWN";
 type GeneralCondition = "GOOD" | "WORN" | "DAMAGED" | "UNKNOWN";
 type SaveState = "idle" | "saving" | "saved" | "error";
+
+type FieldErrors = {
+  budget?: string;
+  device?: string;
+  model?: string;
+  storage?: string;
+  battery?: string;
+  state?: string;
+  failures?: string;
+};
 
 type FormState = {
   sessionId: string;
@@ -46,7 +61,7 @@ type ProgressResponses = {
   priority?: CustomerPriority;
   urgency?: "IMMEDIATE" | "SOON" | "FLEXIBLE" | "EXPLORING";
   conditionPreference?: "NEW" | "CERTIFIED_USED" | "INDIFFERENT";
-  hasCurrentIphone?: boolean;
+  hasCurrentIphone?: boolean | null;
   currentModel?: string | null;
   currentStorageGb?: number | null;
   physicalCondition?: BodyCondition | null;
@@ -170,6 +185,54 @@ function errorMessage(payload: unknown, fallback: string) {
   return fallback;
 }
 
+class FormApiError extends Error {
+  constructor(
+    message: string,
+    readonly fieldErrors: FieldErrors,
+  ) {
+    super(message);
+  }
+}
+
+function apiFieldErrors(payload: unknown): FieldErrors {
+  if (
+    !payload ||
+    typeof payload !== "object" ||
+    !("error" in payload) ||
+    !payload.error ||
+    typeof payload.error !== "object" ||
+    !("fields" in payload.error) ||
+    !payload.error.fields ||
+    typeof payload.error.fields !== "object"
+  ) {
+    return {};
+  }
+
+  const fieldErrors: FieldErrors = {};
+  for (const [path, messages] of Object.entries(payload.error.fields)) {
+    if (!Array.isArray(messages)) continue;
+    const message = messages.find((item) => typeof item === "string");
+    if (!message) continue;
+    if (path.includes("budgetCop")) fieldErrors.budget = message;
+    else if (
+      path.includes("currentModel") ||
+      (path.includes("currentDevice") && path.endsWith(".model"))
+    ) {
+      fieldErrors.model = message;
+    }
+    else if (path.includes("currentStorageGb") || path.includes("storageGb")) {
+      fieldErrors.storage = message;
+    } else if (path.includes("battery")) fieldErrors.battery = message;
+    else if (
+      path.includes("hasCurrentIphone") ||
+      path.includes("currentDevice")
+    ) {
+      fieldErrors.device = message;
+    }
+  }
+  return fieldErrors;
+}
+
 function persistedUrgency(value: CustomerUrgency | "") {
   if (value === "TODAY") return "IMMEDIATE" as const;
   if (value === "THIS_WEEK") return "SOON" as const;
@@ -203,7 +266,7 @@ function formPreference(
 }
 
 function toResponses(form: FormState): ProgressResponses {
-  const budget = Number(form.budgetCop);
+  const budget = parseBudgetInput(form.budgetCop);
   const battery = Number(form.batteryHealth);
   const storage = Number(form.storageGb);
   const urgency = persistedUrgency(form.urgency);
@@ -261,7 +324,10 @@ function hydrateForm(sessionId: string, responses: ProgressResponses | null): Fo
     sessionId,
     objective: responses.routeRequested ?? "",
     devicePurpose: responses.devicePurpose ?? "",
-    budgetCop: responses.budgetCop?.toString() ?? "",
+    budgetCop:
+      responses.budgetCop === undefined
+        ? ""
+        : formatBudgetInput(responses.budgetCop.toString()),
     primaryUse: responses.primaryUse ?? "",
     priority: responses.priority ?? "",
     urgency: formUrgency(responses.urgency),
@@ -296,6 +362,7 @@ function resumeStep(responses: ProgressResponses | null): number {
   }
   if (
     responses.hasCurrentIphone === undefined ||
+    responses.hasCurrentIphone === null ||
     (responses.hasCurrentIphone &&
       (!("currentModel" in responses) || !("currentStorageGb" in responses)))
   ) {
@@ -312,7 +379,10 @@ async function persistProgress(sessionId: string, responses: ProgressResponses) 
   });
   const payload = (await response.json()) as unknown;
   if (!response.ok) {
-    throw new Error(errorMessage(payload, "No fue posible guardar el avance."));
+    throw new FormApiError(
+      errorMessage(payload, "No fue posible guardar el avance."),
+      apiFieldErrors(payload),
+    );
   }
 }
 
@@ -421,6 +491,7 @@ function SessionAdvisorForm({
   const [error, setError] = useState("");
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [submitting, setSubmitting] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
 
   useEffect(() => {
     if (!initialization.current) {
@@ -520,58 +591,143 @@ function SessionAdvisorForm({
     setForm((current) => ({
       ...current,
       objective,
-      hasCurrentDevice:
-        objective === "REPAIR" || objective === "TRADE_IN"
-          ? true
-          : current.hasCurrentDevice,
+      hasCurrentDevice: current.hasCurrentDevice,
     }));
+    setError("");
+    setFieldErrors({});
+  }
+
+  function changeObjective(objective: CustomerObjective) {
+    setForm((current) => ({ ...current, objective }));
+    setError("");
+    setFieldErrors({});
+  }
+
+  function selectHasCurrentDevice(value: boolean) {
+    setForm((current) => ({
+      ...current,
+      hasCurrentDevice: value,
+      ...(value
+        ? {}
+        : {
+            model: "",
+            storageGb: "",
+            batteryHealth: "",
+            physicalCondition: "UNKNOWN" as const,
+            deviceOperation: "UNKNOWN" as const,
+            generalCondition: "UNKNOWN" as const,
+            knownFailures: [],
+          }),
+    }));
+    setFieldErrors(
+      !value && requiresCurrentIphone(form.objective || "UNSURE")
+        ? {
+            device:
+              form.objective === "REPAIR"
+                ? "La reparación requiere un iPhone actual. Cambia el objetivo si no tienes uno."
+                : "La retoma requiere un iPhone actual. Cambia el objetivo si no tienes uno.",
+          }
+        : {},
+    );
     setError("");
   }
 
   function validateStep() {
+    setFieldErrors({});
+    setError("");
     if (step === 1) {
-      if (!form.objective) return "Selecciona la necesidad que mejor te describe.";
+      if (!form.objective) {
+        setError("Selecciona la necesidad que mejor te describe.");
+        return false;
+      }
       if (form.devicePurpose.trim().length < 3) {
-        return "Cuéntanos brevemente para qué usarás el equipo.";
+        setError("Cuéntanos brevemente para qué usarás el equipo.");
+        return false;
       }
       if (hasCommonContactOrIdentifierPattern(form.devicePurpose)) {
-        return "Describe la necesidad sin correo, teléfono, enlace, documento ni IMEI.";
+        setError("Describe la necesidad sin correo, teléfono, enlace, documento ni IMEI.");
+        return false;
       }
     }
     if (step === 2) {
-      const budget = Number(form.budgetCop);
+      const budget = parseBudgetInput(form.budgetCop);
       if (!Number.isInteger(budget) || budget <= 0) {
-        return "Ingresa un presupuesto máximo válido, mayor que cero.";
+        setFieldErrors({ budget: "Ingresa un presupuesto mayor que cero." });
+        return false;
+      }
+      if (budget > 30_000_000) {
+        setFieldErrors({
+          budget: "El presupuesto máximo permitido es $30.000.000.",
+        });
+        return false;
       }
       if (!form.primaryUse || !form.priority || !form.urgency || !form.conditionPreference) {
-        return "Completa el uso, la prioridad, la urgencia y la preferencia.";
+        setError("Completa el uso, la prioridad, la urgencia y la preferencia.");
+        return false;
       }
     }
     if (step === 3) {
-      if (form.hasCurrentDevice === null) return "Indica si actualmente tienes un iPhone.";
-      if (
-        (form.objective === "REPAIR" || form.objective === "TRADE_IN") &&
-        form.hasCurrentDevice !== true
-      ) {
-        return "Esta ruta necesita un iPhone actual para poder evaluarse.";
+      if (form.hasCurrentDevice === null) {
+        setFieldErrors({ device: "Indica si actualmente tienes un iPhone." });
+        return false;
       }
-      if (form.hasCurrentDevice && (!form.model || !form.storageGb)) {
-        return "Selecciona modelo y capacidad, o indica que no los conoces.";
+      if (requiresCurrentIphone(form.objective || "UNSURE") && !form.hasCurrentDevice) {
+        setFieldErrors({
+          device:
+            form.objective === "REPAIR"
+              ? "La reparación requiere un iPhone actual. Cambia el objetivo si no tienes uno."
+              : "La retoma requiere un iPhone actual. Cambia el objetivo si no tienes uno.",
+        });
+        return false;
       }
-      const battery = Number(form.batteryHealth);
+      if (form.hasCurrentDevice === true && (!form.model || !form.storageGb)) {
+        setFieldErrors({
+          model: !form.model ? "Selecciona el modelo, o indica que no lo conoces." : undefined,
+          storage: !form.storageGb
+            ? "Selecciona la capacidad, o indica que no la conoces."
+            : undefined,
+        });
+        return false;
+      }
+      const battery = parseBudgetInput(form.batteryHealth);
       if (
         form.batteryHealth !== "" &&
         (!Number.isInteger(battery) || battery < 0 || battery > 100)
       ) {
-        return "La batería debe ser un entero entre 0 y 100, o quedar vacía.";
+        setFieldErrors({
+          battery: "La batería debe ser un entero entre 0 y 100, o quedar vacía.",
+        });
+        return false;
+      }
+      if (
+        form.hasCurrentDevice &&
+        (form.objective === "REPAIR" || form.objective === "TRADE_IN") &&
+        (form.physicalCondition === "UNKNOWN" ||
+          form.deviceOperation === "UNKNOWN" ||
+          form.generalCondition === "UNKNOWN")
+      ) {
+        setFieldErrors({
+          state:
+            "Declara el estado físico, el funcionamiento y la condición general del equipo.",
+        });
+        return false;
+      }
+      if (
+        form.hasCurrentDevice &&
+        form.objective === "REPAIR" &&
+        form.knownFailures.length === 0
+      ) {
+        setFieldErrors({
+          failures: "Selecciona al menos una falla relevante para evaluar la reparación.",
+        });
+        return false;
       }
     }
-    return "";
+    return true;
   }
 
   async function nextStep() {
-    const problem = validateStep();
-    if (problem) return setError(problem);
+    if (!validateStep()) return;
     try {
       await persistProgress(form.sessionId, toResponses(form));
       if (step === 1 && form.objective) {
@@ -585,7 +741,18 @@ function SessionAdvisorForm({
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (cause) {
       setSaveState("error");
-      setError(cause instanceof Error ? cause.message : "No pudimos guardar el avance.");
+      if (
+        cause instanceof FormApiError &&
+        Object.keys(cause.fieldErrors).length > 0
+      ) {
+        setFieldErrors(cause.fieldErrors);
+      } else {
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : "No pudimos guardar el avance.",
+        );
+      }
     }
   }
 
@@ -623,14 +790,14 @@ function SessionAdvisorForm({
       profile: {
         sessionId: form.sessionId,
         objective: form.objective,
-        budgetCop: Number(form.budgetCop),
+        budgetCop: parseBudgetInput(form.budgetCop),
         primaryUse: form.primaryUse,
         conditionPreference: form.conditionPreference,
         preferredProductId,
         priority: form.priority,
         urgency: form.urgency,
       },
-      currentDevice: form.hasCurrentDevice
+      currentDevice: form.hasCurrentDevice === true
         ? {
             model: form.model === "UNKNOWN" ? "Modelo no identificado" : form.model,
             storageGb: form.storageGb === "UNKNOWN" ? null : Number(form.storageGb),
@@ -676,17 +843,27 @@ function SessionAdvisorForm({
       );
       const payload = (await response.json()) as unknown;
       if (!response.ok) {
-        throw new Error(
+        throw new FormApiError(
           errorMessage(payload, "No fue posible generar una recomendación segura."),
+          apiFieldErrors(payload),
         );
       }
       router.push(`/resultado?session=${encodeURIComponent(form.sessionId)}`);
     } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : "No pudimos generar la recomendación. Inténtalo de nuevo.",
-      );
+      if (
+        cause instanceof FormApiError &&
+        Object.keys(cause.fieldErrors).length > 0
+      ) {
+        setFieldErrors(cause.fieldErrors);
+        if (cause.fieldErrors.budget) setStep(2);
+        else setStep(3);
+      } else {
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : "No pudimos generar la recomendación. Inténtalo de nuevo.",
+        );
+      }
       setSubmitting(false);
     }
   }
@@ -827,16 +1004,23 @@ function SessionAdvisorForm({
                 <span className="ml-2 text-sm text-[color:var(--muted)]">COP</span>
                 <input
                   className={inputClass}
-                  type="number"
-                  min="1"
-                  step="50000"
+                  type="text"
                   inputMode="numeric"
-                  placeholder="Ejemplo: 1800000"
+                  placeholder="Ejemplo: $1.800.000"
                   value={form.budgetCop}
-                  onChange={(event) =>
-                    setForm((current) => ({ ...current, budgetCop: event.target.value }))
-                  }
+                  onChange={(event) => {
+                    setForm((current) => ({
+                      ...current,
+                      budgetCop: formatBudgetInput(event.target.value),
+                    }));
+                    setFieldErrors((current) => ({ ...current, budget: undefined }));
+                  }}
                 />
+                {fieldErrors.budget ? (
+                  <p className="mt-2 text-sm font-bold text-rose-700">
+                    {fieldErrors.budget}
+                  </p>
+                ) : null}
               </label>
               <fieldset className="md:col-span-2">
                 <legend className="font-bold">Uso principal</legend>
@@ -932,7 +1116,11 @@ function SessionAdvisorForm({
           <div>
             <p className="text-sm font-bold text-[color:var(--accent)]">C · Equipo actual</p>
             <h2 className="mt-2 text-3xl font-extrabold tracking-[-0.035em]">
-              ¿Tienes un iPhone para revisar o entregar?
+              {form.objective === "REPAIR"
+                ? "¿Actualmente tienes el iPhone que quieres reparar?"
+                : form.objective === "TRADE_IN"
+                  ? "¿Actualmente tienes el iPhone que quieres entregar?"
+                  : "¿Actualmente tienes un iPhone?"}
             </h2>
             <p className="mt-3 text-[color:var(--muted)]">
               Todo estado es declarado; no equivale a diagnóstico ni verificación de IMEI.
@@ -941,15 +1129,38 @@ function SessionAdvisorForm({
               <ChoiceButton
                 active={form.hasCurrentDevice === true}
                 title="Sí, tengo un iPhone"
-                onClick={() => setForm((current) => ({ ...current, hasCurrentDevice: true }))}
+                onClick={() => selectHasCurrentDevice(true)}
               />
               <ChoiceButton
                 active={form.hasCurrentDevice === false}
-                title="No tengo un equipo actual"
-                onClick={() => setForm((current) => ({ ...current, hasCurrentDevice: false }))}
+                title="No, actualmente no tengo un iPhone"
+                onClick={() => selectHasCurrentDevice(false)}
               />
             </div>
-            {form.hasCurrentDevice ? (
+            {fieldErrors.device ? (
+              <div className="mt-5 rounded-2xl border border-rose-200 bg-rose-50 p-5 text-sm font-bold leading-6 text-rose-950">
+                <p>{fieldErrors.device}</p>
+                {requiresCurrentIphone(form.objective || "UNSURE") ? (
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => changeObjective("BUY")}
+                      className="rounded-full bg-black px-5 py-3 text-white"
+                    >
+                      Cambiar a comprar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => changeObjective("UNSURE")}
+                      className="rounded-full border border-black px-5 py-3"
+                    >
+                      Comparar opciones
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+            {form.hasCurrentDevice === true ? (
               <div className="mt-8 grid gap-6 border-t border-[color:var(--line)] pt-8 md:grid-cols-2">
                 <label>
                   <span className="font-bold">Modelo declarado</span>
@@ -966,6 +1177,11 @@ function SessionAdvisorForm({
                     ))}
                     <option value="UNKNOWN">Otro / no sé el modelo</option>
                   </select>
+                  {fieldErrors.model ? (
+                    <p className="mt-2 text-sm font-bold text-rose-700">
+                      {fieldErrors.model}
+                    </p>
+                  ) : null}
                 </label>
                 <label>
                   <span className="font-bold">Capacidad declarada</span>
@@ -984,6 +1200,11 @@ function SessionAdvisorForm({
                     ))}
                     <option value="UNKNOWN">No conozco la capacidad</option>
                   </select>
+                  {fieldErrors.storage ? (
+                    <p className="mt-2 text-sm font-bold text-rose-700">
+                      {fieldErrors.storage}
+                    </p>
+                  ) : null}
                 </label>
                 <label>
                   <span className="font-bold">Batería declarada</span>
@@ -999,6 +1220,11 @@ function SessionAdvisorForm({
                       setForm((current) => ({ ...current, batteryHealth: event.target.value }))
                     }
                   />
+                  {fieldErrors.battery ? (
+                    <p className="mt-2 text-sm font-bold text-rose-700">
+                      {fieldErrors.battery}
+                    </p>
+                  ) : null}
                 </label>
                 <label>
                   <span className="font-bold">Condición física</span>
@@ -1057,7 +1283,9 @@ function SessionAdvisorForm({
                 <fieldset className="md:col-span-2">
                   <legend className="font-bold">Fallas declaradas</legend>
                   <p className="mt-1 text-sm text-[color:var(--muted)]">
-                    Déjalas sin marcar si no las conoces.
+                    {form.objective === "REPAIR"
+                      ? "Selecciona al menos una falla relevante."
+                      : "Déjalas sin marcar si no las conoces."}
                   </p>
                   <div className="mt-3 flex flex-wrap gap-2">
                     {failureOptions.map((failure) => {
@@ -1079,7 +1307,17 @@ function SessionAdvisorForm({
                       );
                     })}
                   </div>
+                  {fieldErrors.failures ? (
+                    <p className="mt-2 text-sm font-bold text-rose-700">
+                      {fieldErrors.failures}
+                    </p>
+                  ) : null}
                 </fieldset>
+                {fieldErrors.state ? (
+                  <p className="md:col-span-2 text-sm font-bold text-rose-700">
+                    {fieldErrors.state}
+                  </p>
+                ) : null}
               </div>
             ) : null}
           </div>
@@ -1100,7 +1338,7 @@ function SessionAdvisorForm({
                 ["Propósito", form.devicePurpose],
                 [
                   "Presupuesto",
-                  Number(form.budgetCop).toLocaleString("es-CO", {
+                  parseBudgetInput(form.budgetCop).toLocaleString("es-CO", {
                     style: "currency",
                     currency: "COP",
                     maximumFractionDigits: 0,
@@ -1110,10 +1348,15 @@ function SessionAdvisorForm({
                   "Preferencia",
                   form.conditionPreference ? preferenceLabels[form.conditionPreference] : "—",
                 ],
-                ["Equipo actual", form.hasCurrentDevice ? form.model : "No registrado"],
+                [
+                  "Equipo actual",
+                  form.hasCurrentDevice === true
+                    ? form.model
+                    : "No registrado",
+                ],
                 [
                   "Capacidad",
-                  !form.hasCurrentDevice
+                  form.hasCurrentDevice !== true
                     ? "No aplica"
                     : form.storageGb === "UNKNOWN"
                       ? "Desconocida"

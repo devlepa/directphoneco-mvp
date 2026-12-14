@@ -889,12 +889,21 @@ export class PilotRepository {
         404,
       );
     }
+    const availability: string = product.availability;
+    if (availability === "UNAVAILABLE") {
+      throw new PilotDomainError(
+        "PURCHASE_NOT_ALLOWED",
+        "La referencia no está disponible para una simulación comercial.",
+        409,
+      );
+    }
 
     const normalizedPayload = {
       productId: product.id,
       source: input.source,
       sessionId: input.sessionId ?? null,
       ...(input.visitorId ? { visitorId: input.visitorId } : {}),
+      ...(input.budgetConfirmed ? { budgetConfirmed: true } : {}),
     };
     const payloadHash = createHash("sha256")
       .update(canonicalJson(normalizedPayload), "utf8")
@@ -927,6 +936,16 @@ export class PilotRepository {
       const progress = input.sessionId
         ? this.requireSessionProgress(input.sessionId)
         : null;
+      const budgetCop = progress?.responses?.budgetCop;
+      const exceedsBudget =
+        budgetCop !== undefined && product.priceCop > budgetCop;
+      if (exceedsBudget && input.budgetConfirmed !== true) {
+        throw new PilotDomainError(
+          "PURCHASE_BUDGET_CONFIRMATION_REQUIRED",
+          "Confirma expresamente el aporte adicional requerido antes de simular esta compra.",
+          409,
+        );
+      }
 
       if (input.source !== "PRODUCT_DETAIL") {
         const recommendation = progress?.recommendation;
@@ -946,7 +965,11 @@ export class PilotRepository {
         }
 
         const expectedRoute = product.condition === "NEW" ? "BUY_NEW" : "BUY_USED";
-        const allowedStatuses = new Set(["recommendable", "conditioned"]);
+        const allowedStatuses = new Set([
+          "recommendable",
+          "conditioned",
+          "not_eligible",
+        ]);
         const matchingAlternative = recommendation.alternativesEvaluated.find(
           (alternative) =>
             alternative.route === expectedRoute &&
@@ -954,7 +977,8 @@ export class PilotRepository {
             allowedStatuses.has(alternative.status) &&
             alternative.priceType === "catalog" &&
             alternative.priceCop !== null &&
-            alternative.priceCop === product.priceCop,
+            alternative.priceCop === product.priceCop &&
+            (alternative.status !== "not_eligible" || exceedsBudget),
         );
         const isPrimaryProduct =
           recommendation.primaryRoute === expectedRoute &&

@@ -98,7 +98,12 @@ export const progressResponsesSchema = z
           "Describe la necesidad sin correo, teléfono, enlace, documento ni IMEI.",
       })
       .optional(),
-    budgetCop: z.number().int().positive().max(30_000_000).optional(),
+    budgetCop: z
+      .number()
+      .int()
+      .positive()
+      .max(30_000_000, "El presupuesto máximo permitido es $30.000.000.")
+      .optional(),
     primaryUse: z
       .enum(["BASIC", "STUDY", "WORK", "CAMERA", "GAMING", "OTHER"])
       .optional(),
@@ -111,7 +116,7 @@ export const progressResponsesSchema = z
     conditionPreference: z
       .enum(["NEW", "CERTIFIED_USED", "INDIFFERENT"])
       .optional(),
-    hasCurrentIphone: z.boolean().optional(),
+    hasCurrentIphone: z.boolean().nullable().optional(),
     currentModel: z.string().trim().min(1).max(80).nullable().optional(),
     currentStorageGb: z.number().int().positive().max(2048).nullable().optional(),
     physicalCondition: z
@@ -153,7 +158,7 @@ export const completeResponsesSchema = progressResponsesSchema
       context.addIssue({
         code: "custom",
         path: ["hasCurrentIphone"],
-        message: "La ruta solicitada requiere declarar un iPhone actual.",
+        message: "Esta ruta requiere declarar un iPhone actual.",
       });
     }
 
@@ -170,7 +175,8 @@ export const completeResponsesSchema = progressResponsesSchema
     }
 
     if (
-      responses.hasCurrentIphone === false &&
+      (responses.hasCurrentIphone === false ||
+        responses.hasCurrentIphone === null) &&
       (responses.currentModel != null ||
         responses.currentStorageGb != null ||
         responses.physicalCondition != null ||
@@ -607,6 +613,7 @@ export const createSimulatedPurchaseRequestSchema = z
     source: purchaseSourceSchema,
     sessionId: z.uuid().optional(),
     visitorId: z.uuid().optional(),
+    budgetConfirmed: z.boolean().optional(),
     idempotencyKey: z.uuid(),
   })
   .strict()

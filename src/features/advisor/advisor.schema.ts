@@ -8,7 +8,7 @@ export const customerProfileSchema = z.object({
     .number()
     .int()
     .positive("El presupuesto debe ser mayor que cero.")
-    .max(30_000_000, "Revisa el presupuesto ingresado."),
+    .max(30_000_000, "El presupuesto máximo permitido es $30.000.000."),
   primaryUse: z.enum(["BASIC", "STUDY", "WORK", "CAMERA", "GAMING", "OTHER"]),
   conditionPreference: z.enum(["NEW", "USED", "EITHER"]),
   preferredProductId: z.string().trim().min(1).optional(),

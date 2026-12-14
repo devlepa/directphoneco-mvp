@@ -6,9 +6,13 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   getCatalogOfferById,
-  getCatalogVisual,
 } from "@/data/catalog";
 import { formatCop } from "@/lib/currency";
+import {
+  resolveCommercialVisual,
+  resolveCurrentDeviceVisual,
+} from "@/lib/recommendation-visual";
+import { canSimulatePurchase } from "@/lib/purchase-simulation";
 import { SimulatedPurchaseButton } from "@/components/purchase/simulated-purchase-button";
 import {
   buildWhatsAppMessage,
@@ -57,7 +61,7 @@ type Responses = {
   priority?: string;
   urgency?: string;
   conditionPreference?: string;
-  hasCurrentIphone?: boolean;
+  hasCurrentIphone?: boolean | null;
   currentModel?: string | null;
   currentStorageGb?: number | null;
   batteryDeclared?: number | null;
@@ -283,21 +287,33 @@ function AlternativeCard({
   sessionId,
   adviceMessage,
   adviceUrl,
+  budgetCop,
+  currentDeviceVisual,
 }: {
   alternative: Alternative;
   isPrimary: boolean;
   sessionId: string;
   adviceMessage: string;
   adviceUrl: string | null;
+  budgetCop?: number;
+  currentDeviceVisual?: ReturnType<typeof resolveCurrentDeviceVisual>;
 }) {
   const product = alternative.productId
     ? getCatalogOfferById(alternative.productId)
     : undefined;
+  const visual = product
+    ? resolveCommercialVisual(product.id)
+    : alternative.route === "REPAIR"
+      ? currentDeviceVisual
+      : undefined;
   const purchaseEligible =
     isPurchaseRoute(alternative.route) &&
-    Boolean(product) &&
-    alternative.priceCop !== null &&
-    (alternative.status === "recommendable" || alternative.status === "conditioned");
+    canSimulatePurchase(
+      alternative.status,
+      product,
+      alternative.priceCop,
+      budgetCop,
+    );
   const purchaseAllowed = purchaseEligible && !isPrimary;
   const adviceTitle =
     alternative.route === "REPAIR"
@@ -329,6 +345,24 @@ function AlternativeCard({
       <h3 className="mt-4 text-2xl font-extrabold tracking-[-0.03em]">
         {product ? `${product.model} · ${product.storageGb} GB` : routeLabels[alternative.route]}
       </h3>
+      {visual ? (
+        <div className="relative mt-5 aspect-[16/9] overflow-hidden rounded-2xl bg-[color:var(--surface)]">
+          <Image
+            src={visual.src}
+            alt={visual.alt}
+            fill
+            sizes="(max-width: 1024px) 100vw, 50vw"
+            className="object-contain p-4"
+          />
+        </div>
+      ) : alternative.route === "REPAIR" ? (
+        <div
+          aria-label="Imagen del equipo actual no disponible"
+          className="mt-5 grid aspect-[16/9] place-items-center rounded-2xl bg-[color:var(--surface)] text-5xl text-[color:var(--muted)]"
+        >
+          ◎
+        </div>
+      ) : null}
       <div className="mt-5">
         <Price alternative={alternative} />
       </div>
@@ -374,6 +408,7 @@ function AlternativeCard({
             }}
             source="RECOMMENDATION_ALTERNATIVE"
             sessionId={sessionId}
+            budgetCop={budgetCop}
             label="Simular esta compra"
             className="inline-flex min-h-12 w-full items-center justify-center rounded-full bg-black px-6 text-center font-extrabold text-white hover:bg-neutral-800"
           />
@@ -387,7 +422,7 @@ function AlternativeCard({
       {isPurchaseRoute(alternative.route) && !purchaseEligible ? (
         <p className="mt-5 rounded-2xl bg-[color:var(--surface)] p-4 text-sm font-bold leading-6 text-[color:var(--muted)]">
           Esta alternativa no está habilitada para simulación porque falta una referencia
-          elegible con precio de catálogo.
+          comercial vigente con precio de catálogo.
         </p>
       ) : null}
       {isAdviceRoute(alternative.route) ? (
@@ -589,13 +624,23 @@ function SessionResultView({ sessionId }: { sessionId: string | null }) {
   const product = primaryProductId
     ? getCatalogOfferById(primaryProductId)
     : undefined;
-  const image = getCatalogVisual(product);
+  const image =
+    primary.route === "REPAIR"
+      ? resolveCurrentDeviceVisual(
+          responses.currentModel,
+          responses.currentStorageGb,
+        )
+      : resolveCommercialVisual(primaryProductId ?? "");
+  const hasPrimaryVisual = Boolean(image) || primary.route === "REPAIR";
   const whatsappUrl = buildWhatsAppUrl(message);
   const primaryPurchaseAllowed =
     isPurchaseRoute(primary.route) &&
-    Boolean(product) &&
-    primary.priceCop !== null &&
-    (primary.status === "recommendable" || primary.status === "conditioned");
+    canSimulatePurchase(
+      primary.status,
+      product,
+      primary.priceCop,
+      responses.budgetCop,
+    );
   const completed = session.state === "completed";
 
   return (
@@ -622,7 +667,7 @@ function SessionResultView({ sessionId }: { sessionId: string | null }) {
       </div>
 
       <section className="overflow-hidden rounded-[2.25rem] bg-[color:var(--ink)] p-5 text-white shadow-[0_35px_100px_rgba(0,0,0,0.22)] sm:p-8 lg:p-10">
-        <div className={image ? "grid gap-8 lg:grid-cols-[1fr_17rem] lg:items-center" : ""}>
+        <div className={hasPrimaryVisual ? "grid gap-8 lg:grid-cols-[1fr_17rem] lg:items-center" : ""}>
           <div>
             <p className="text-xs font-black uppercase tracking-[0.17em] text-[color:var(--surface-bright)]">
               Ruta principal · {routeLabels[recommendation.primaryRoute]}
@@ -667,15 +712,24 @@ function SessionResultView({ sessionId }: { sessionId: string | null }) {
               ) : null}
             </div>
           </div>
-          {image ? (
+          {hasPrimaryVisual ? (
             <div className="relative mt-8 aspect-square overflow-hidden rounded-2xl bg-white lg:mt-0">
-              <Image
-                src={image.src}
-                alt={image.alt}
-                fill
-                sizes="(max-width: 1024px) 100vw, 17rem"
-                className="object-contain p-4"
-              />
+              {image ? (
+                <Image
+                  src={image.src}
+                  alt={image.alt}
+                  fill
+                  sizes="(max-width: 1024px) 100vw, 17rem"
+                  className="object-contain p-4"
+                />
+              ) : (
+                <span
+                  aria-label="Imagen del equipo actual no disponible"
+                  className="grid h-full place-items-center text-7xl text-[color:var(--muted)]"
+                >
+                  ◎
+                </span>
+              )}
             </div>
           ) : null}
         </div>
@@ -747,6 +801,7 @@ function SessionResultView({ sessionId }: { sessionId: string | null }) {
               }}
               source="RECOMMENDATION_PRIMARY"
               sessionId={session.id}
+              budgetCop={responses.budgetCop}
               label="Simular compra recomendada"
               className="inline-flex min-h-12 items-center justify-center rounded-full bg-black px-7 text-center font-black text-white hover:bg-neutral-800"
             />
@@ -799,6 +854,11 @@ function SessionResultView({ sessionId }: { sessionId: string | null }) {
                 sessionId={session.id}
                 adviceMessage={adviceMessage}
                 adviceUrl={buildWhatsAppUrl(adviceMessage)}
+                budgetCop={progress.responses?.budgetCop}
+                currentDeviceVisual={resolveCurrentDeviceVisual(
+                  progress.responses?.currentModel,
+                  progress.responses?.currentStorageGb,
+                )}
               />
             );
           })}
