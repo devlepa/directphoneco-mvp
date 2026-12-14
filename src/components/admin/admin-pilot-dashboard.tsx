@@ -108,6 +108,31 @@ type SimulatedPurchaseReport = {
   purchases: SimulatedPurchase[];
 };
 
+type CommerceAnalyticsReport = {
+  generatedAt: string;
+  firstSeenAt: string | null;
+  uniqueVisitors: number;
+  visits: number;
+  pageViews: number;
+  purchaseIntentVisitors: number;
+  purchaseIntentEvents: number;
+  confirmedPurchaseVisitors: number;
+  confirmedPurchases: number;
+  attributedConfirmedPurchases: number;
+  unattributedConfirmedPurchases: number;
+  intentRate: number;
+  conversionRate: number;
+  intentToConfirmationRate: number;
+  marketingFunnel: {
+    tofuVisitors: number;
+    mofuVisitors: number;
+    bofuVisitors: number;
+    tofuToMofuRate: number;
+    mofuToBofuRate: number;
+    tofuToBofuRate: number;
+  };
+};
+
 const universityLabels: Record<University, string> = {
   SERGIO_ARBOLEDA: "Sergio Arboleda",
   EAN: "EAN",
@@ -237,6 +262,8 @@ export function AdminPilotDashboard() {
   const [report, setReport] = useState<PilotReport | null>(null);
   const [purchaseReport, setPurchaseReport] =
     useState<SimulatedPurchaseReport | null>(null);
+  const [commerceReport, setCommerceReport] =
+    useState<CommerceAnalyticsReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const reportChart = report ? buildReportChart(report) : null;
@@ -250,16 +277,22 @@ export function AdminPilotDashboard() {
     setError("");
     try {
       const headers = { "x-directphone-admin-key": key };
-      const [pilotResponse, purchasesResponse] = await Promise.all([
+      const [pilotResponse, purchasesResponse, commerceResponse] = await Promise.all([
         fetch("/api/admin/pilot/report", { cache: "no-store", headers }),
         fetch("/api/admin/purchases/simulated", { cache: "no-store", headers }),
+        fetch("/api/admin/analytics/commerce", {
+          cache: "no-store",
+          headers,
+        }),
       ]);
-      const [pilotPayload, purchasesPayload] = (await Promise.all([
+      const [pilotPayload, purchasesPayload, commercePayload] = (await Promise.all([
         pilotResponse.json(),
         purchasesResponse.json(),
+        commerceResponse.json(),
       ])) as [
         { data: PilotReport } | { error?: { message?: string } },
         { data: SimulatedPurchaseReport } | { error?: { message?: string } },
+        { data: CommerceAnalyticsReport } | { error?: { message?: string } },
       ];
 
       if (!pilotResponse.ok || !("data" in pilotPayload)) {
@@ -276,11 +309,20 @@ export function AdminPilotDashboard() {
             : "No fue posible consultar las compras simuladas.",
         );
       }
+      if (!commerceResponse.ok || !("data" in commercePayload)) {
+        throw new Error(
+          "error" in commercePayload
+            ? commercePayload.error?.message
+            : "No fue posible consultar el embudo comercial.",
+        );
+      }
       setReport(pilotPayload.data);
       setPurchaseReport(purchasesPayload.data);
+      setCommerceReport(commercePayload.data);
     } catch (cause) {
       setReport(null);
       setPurchaseReport(null);
+      setCommerceReport(null);
       setError(
         cause instanceof Error ? cause.message : "No fue posible consultar el reporte.",
       );
@@ -345,7 +387,7 @@ export function AdminPilotDashboard() {
         </p>
       )}
 
-      {report && purchaseReport && (
+      {report && purchaseReport && commerceReport && (
         <div className="mt-8 space-y-6 sm:mt-10 sm:space-y-8">
           <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
             {[
@@ -412,6 +454,102 @@ export function AdminPilotDashboard() {
               </div>
             </section>
           ) : null}
+
+          <section
+            aria-labelledby="commerce-funnel-title"
+            className="overflow-hidden rounded-3xl border border-black bg-white"
+          >
+            <div className="bg-black p-6 text-white sm:p-8">
+              <p className="text-xs font-black uppercase tracking-[0.15em] text-white/55">
+                Embudo comercial
+              </p>
+              <h2
+                id="commerce-funnel-title"
+                className="mt-3 text-3xl font-extrabold tracking-[-0.04em]"
+              >
+                TOFU, MOFU y BOFU
+              </h2>
+              <p className="mt-3 max-w-4xl text-sm leading-6 text-white/65">
+                Mide personas únicas que entraron al sitio, personas con intención
+                de compra y personas que confirmaron una simulación después de abrir
+                el botón de compra.
+              </p>
+            </div>
+
+            <ol className="grid gap-px bg-[color:var(--line)] md:grid-cols-3">
+              {[
+                {
+                  stage: "TOFU",
+                  label: "Entraron al sitio",
+                  value: commerceReport.marketingFunnel.tofuVisitors,
+                  rate: 100,
+                  description:
+                    "Visitantes únicos con al menos una página vista registrada.",
+                },
+                {
+                  stage: "MOFU",
+                  label: "Mostraron intención",
+                  value: commerceReport.marketingFunnel.mofuVisitors,
+                  rate: commerceReport.marketingFunnel.tofuToMofuRate,
+                  description:
+                    "Visitantes únicos que abrieron el botón de simular compra.",
+                },
+                {
+                  stage: "BOFU",
+                  label: "Confirmaron simulación",
+                  value: commerceReport.marketingFunnel.bofuVisitors,
+                  rate: commerceReport.marketingFunnel.tofuToBofuRate,
+                  description:
+                    "Visitantes con intención previa que confirmaron una compra simulada.",
+                },
+              ].map((stage) => (
+                <li key={stage.stage} className="bg-white p-6 sm:p-8">
+                  <p className="text-xs font-black uppercase tracking-[0.14em] text-[color:var(--accent)]">
+                    {stage.stage} · {stage.label}
+                  </p>
+                  <p className="mt-3 font-display text-5xl font-semibold tracking-[-0.06em]">
+                    {stage.value}
+                  </p>
+                  <p className="mt-2 text-sm font-extrabold">
+                    {percentage(stage.rate)}% desde el inicio
+                  </p>
+                  <p className="mt-3 text-sm leading-6 text-[color:var(--muted)]">
+                    {stage.description}
+                  </p>
+                </li>
+              ))}
+            </ol>
+
+            <div className="grid gap-px bg-[color:var(--line)] sm:grid-cols-2 lg:grid-cols-4">
+              {[
+                [commerceReport.visits, "Visitas"],
+                [commerceReport.pageViews, "Páginas vistas"],
+                [commerceReport.purchaseIntentEvents, "Aperturas de intención"],
+                [commerceReport.confirmedPurchases, "Simulaciones confirmadas"],
+              ].map(([value, label]) => (
+                <div key={label} className="bg-[color:var(--surface)] p-5">
+                  <p className="text-2xl font-black">{value}</p>
+                  <p className="mt-1 text-xs font-black uppercase tracking-[0.1em] text-[color:var(--muted)]">
+                    {label}
+                  </p>
+                </div>
+              ))}
+            </div>
+
+            <div className="border-t border-[color:var(--line)] p-6 text-sm leading-6 text-[color:var(--muted)] sm:p-8">
+              <p>
+                Conversión intención → simulación:{" "}
+                <strong>
+                  {percentage(commerceReport.marketingFunnel.mofuToBofuRate)}%
+                </strong>
+                . Corte: {dateTime(commerceReport.generatedAt)}.
+              </p>
+              <p className="mt-2">
+                BOFU representa una compra simulada confirmada, no una venta real,
+                pago, reserva de inventario ni entrega.
+              </p>
+            </div>
+          </section>
 
           <section
             aria-labelledby="pilot-purchase-intent-details-title"

@@ -785,12 +785,6 @@ export class PilotRepository {
   }
 
   getCommerceAnalyticsReport(): CommerceAnalyticsReport {
-    const visitorRow = this.db
-      .prepare(
-        `SELECT COUNT(*) AS total, MIN(first_seen_at) AS first_seen_at
-         FROM analytics_visitors`,
-      )
-      .get() as { total: number; first_seen_at: string | null };
     const visitRow = this.db
       .prepare("SELECT COUNT(*) AS total FROM analytics_visits")
       .get() as { total: number };
@@ -800,14 +794,22 @@ export class PilotRepository {
            SUM(CASE WHEN event_type = 'PAGE_VIEW' THEN 1 ELSE 0 END) AS page_views,
            SUM(CASE WHEN event_type = 'PURCHASE_CTA_OPENED' THEN 1 ELSE 0 END) AS intent_events,
            COUNT(DISTINCT CASE
+             WHEN event_type = 'PAGE_VIEW' THEN visitor_id
+           END) AS tofu_visitors,
+           COUNT(DISTINCT CASE
              WHEN event_type = 'PURCHASE_CTA_OPENED' THEN visitor_id
-           END) AS intent_visitors
+           END) AS intent_visitors,
+           MIN(CASE
+             WHEN event_type = 'PAGE_VIEW' THEN occurred_at
+           END) AS first_seen_at
          FROM analytics_events`,
       )
       .get() as {
       page_views: number | null;
       intent_events: number | null;
+      tofu_visitors: number;
       intent_visitors: number;
+      first_seen_at: string | null;
     };
     const purchaseRow = this.db
       .prepare(
@@ -837,14 +839,14 @@ export class PilotRepository {
       )
       .get() as { total: number };
 
-    const uniqueVisitors = Number(visitorRow.total);
+    const uniqueVisitors = Number(eventRow.tofu_visitors);
     const purchaseIntentVisitors = Number(eventRow.intent_visitors);
     const confirmedPurchaseVisitors = Number(purchaseRow.visitors);
     const confirmedPurchases = Number(purchaseRow.total);
     const attributedConfirmedPurchases = Number(purchaseRow.attributed ?? 0);
     const completedFunnelVisitors = Number(completedFunnelRow.total);
     const intentRate = percentage(purchaseIntentVisitors, uniqueVisitors);
-    const conversionRate = percentage(confirmedPurchaseVisitors, uniqueVisitors);
+    const conversionRate = percentage(completedFunnelVisitors, uniqueVisitors);
     const intentToConfirmationRate = percentage(
       completedFunnelVisitors,
       purchaseIntentVisitors,
@@ -852,7 +854,7 @@ export class PilotRepository {
 
     return {
       generatedAt: this.now().toISOString(),
-      firstSeenAt: visitorRow.first_seen_at,
+      firstSeenAt: eventRow.first_seen_at,
       uniqueVisitors,
       visits: Number(visitRow.total),
       pageViews: Number(eventRow.page_views ?? 0),

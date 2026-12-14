@@ -833,7 +833,7 @@ describe("PilotRepository integration", () => {
     assert.equal(report.attributedConfirmedPurchases, 3);
     assert.equal(report.unattributedConfirmedPurchases, 1);
     assert.equal(report.intentRate, 50);
-    assert.equal(report.conversionRate, 100);
+    assert.equal(report.conversionRate, 50);
     assert.equal(report.intentToConfirmationRate, 100);
     assert.deepEqual(report.marketingFunnel, {
       tofuVisitors: 2,
@@ -843,6 +843,37 @@ describe("PilotRepository integration", () => {
       mofuToBofuRate: 100,
       tofuToBofuRate: 50,
     });
+    repository.close();
+  });
+
+  it("cuenta TOFU solo con visitas de página y conserva compras sin intención", () => {
+    const { repository } = createTestRepository();
+    const pageVisitor = randomUUID();
+    const purchaseOnlyVisitor = randomUUID();
+    const product = catalogOffers[0];
+    assert.ok(product);
+
+    repository.recordCommerceEvent({
+      visitorId: pageVisitor,
+      visitId: randomUUID(),
+      type: "PAGE_VIEW",
+      path: "/",
+      idempotencyKey: randomUUID(),
+    });
+    repository.createSimulatedPurchase({
+      visitorId: purchaseOnlyVisitor,
+      productId: product.id,
+      source: "PRODUCT_DETAIL",
+      idempotencyKey: randomUUID(),
+    });
+
+    const report = repository.getCommerceAnalyticsReport();
+    assert.equal(report.uniqueVisitors, 1);
+    assert.equal(report.confirmedPurchaseVisitors, 1);
+    assert.equal(report.marketingFunnel.tofuVisitors, 1);
+    assert.equal(report.marketingFunnel.mofuVisitors, 0);
+    assert.equal(report.marketingFunnel.bofuVisitors, 0);
+    assert.equal(report.conversionRate, 0);
     repository.close();
   });
 
