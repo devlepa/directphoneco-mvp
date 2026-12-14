@@ -108,31 +108,6 @@ type SimulatedPurchaseReport = {
   purchases: SimulatedPurchase[];
 };
 
-type CommerceAnalyticsReport = {
-  generatedAt: string;
-  firstSeenAt: string | null;
-  uniqueVisitors: number;
-  visits: number;
-  pageViews: number;
-  purchaseIntentVisitors: number;
-  purchaseIntentEvents: number;
-  confirmedPurchaseVisitors: number;
-  confirmedPurchases: number;
-  attributedConfirmedPurchases: number;
-  unattributedConfirmedPurchases: number;
-  intentRate: number;
-  conversionRate: number;
-  intentToConfirmationRate: number;
-  marketingFunnel: {
-    tofuVisitors: number;
-    mofuVisitors: number;
-    bofuVisitors: number;
-    tofuToMofuRate: number;
-    mofuToBofuRate: number;
-    tofuToBofuRate: number;
-  };
-};
-
 const universityLabels: Record<University, string> = {
   SERGIO_ARBOLEDA: "Sergio Arboleda",
   EAN: "EAN",
@@ -184,7 +159,7 @@ const universityOrder: University[] = [
   "SANTO_TOMAS",
 ];
 
-function buildReportCharts(report: PilotReport): ReportChart[] {
+function buildReportChart(report: PilotReport): ReportChart {
   const santoTomasParticipants = report.participants.filter(
     (participant) => participant.university === "SANTO_TOMAS",
   );
@@ -194,17 +169,6 @@ function buildReportCharts(report: PilotReport): ReportChart[] {
   );
   const excludedParticipants =
     santoTomasParticipants.length - includedParticipants.length;
-  const santoTomasIntegral = santoTomasParticipants.filter(
-    (participant) =>
-      participant.sessionState === "completed" && participant.integral,
-  ).length;
-  const santoTomasWithObservations = santoTomasParticipants.filter(
-    (participant) =>
-      participant.sessionState === "completed" && !participant.integral,
-  ).length;
-  const santoTomasPending = santoTomasParticipants.filter(
-    (participant) => participant.sessionState !== "completed",
-  ).length;
   const analyticalSample = `Universidad Santo Tomás · n incluido: ${includedParticipants.length} · n excluido: ${excludedParticipants}`;
   const generatedLabel = `Corte: ${dateTime(report.generatedAt)}`;
   const descriptiveNote =
@@ -229,80 +193,28 @@ function buildReportCharts(report: PilotReport): ReportChart[] {
       ).length,
   );
 
-  return [
-    {
-      title: "Avance operativo por universidad",
-      description:
-        "Muestra códigos completados y asignados. Un valor 0 en una universidad indica que allí no se realizó la aplicación.",
-      fileName: "directphone-avance-operativo-por-universidad.png",
-      sampleLabel: `n completado: ${report.completed} · n asignado: ${report.totalCodes}`,
-      note:
-        "Conteo operativo; no compara resultados entre universidades. Un valor 0 indica que no hubo aplicación.",
-      generatedLabel,
-      categories: universityOrder.map(
-        (university) => universityLabels[university],
-      ),
-      series: [
-        {
-          label: "Completados",
-          color: "#171717",
-          values: universityOrder.map(
-            (university) => report.distribution[university].completed,
-          ),
-        },
-        {
-          label: "Códigos asignados",
-          color: "#a3a3a3",
-          values: universityOrder.map(
-            (university) => report.distribution[university].total,
-          ),
-        },
-      ],
-    },
-    {
-      title: "Rutas solicitadas y recomendadas",
-      description:
-        "Incluye únicamente recorridos completados e íntegros de Santo Tomás. Compra recomendada agrupa equipos nuevos y usados.",
-      fileName: "directphone-rutas-solicitadas-recomendadas.png",
-      sampleLabel: analyticalSample,
-      note: descriptiveNote,
-      generatedLabel,
-      categories: ["Compra", "Reparación", "Retoma", "Indecisión"],
-      series: [
-        {
-          label: "Solicitada",
-          color: "#171717",
-          values: requestedRoutes,
-        },
-        {
-          label: "Recomendada",
-          color: "#9a3412",
-          values: recommendedRoutes,
-        },
-      ],
-    },
-    {
-      title: "Integridad de la aplicación en Santo Tomás",
-      description:
-        "Separa los códigos íntegros, los completados con observaciones y los que siguen pendientes en Santo Tomás.",
-      fileName: "directphone-integridad-santo-tomas.png",
-      sampleLabel: `Universidad Santo Tomás · n íntegro: ${santoTomasIntegral} · n excluido: ${santoTomasWithObservations + santoTomasPending}`,
-      note: descriptiveNote,
-      generatedLabel,
-      categories: ["Íntegros", "Con observaciones", "Pendientes"],
-      series: [
-        {
-          label: "Códigos Santo Tomás",
-          color: "#171717",
-          values: [
-            santoTomasIntegral,
-            santoTomasWithObservations,
-            santoTomasPending,
-          ],
-        },
-      ],
-    },
-  ];
+  return {
+    title: "Rutas solicitadas y recomendadas",
+    description:
+      "Compara la necesidad expresada al iniciar con la ruta sugerida al finalizar. La compra recomendada agrupa equipos nuevos y usados.",
+    fileName: "directphone-rutas-solicitadas-recomendadas.png",
+    sampleLabel: analyticalSample,
+    note: descriptiveNote,
+    generatedLabel,
+    categories: ["Compra", "Reparación", "Retoma", "Indecisión"],
+    series: [
+      {
+        label: "Solicitada",
+        color: "#171717",
+        values: requestedRoutes,
+      },
+      {
+        label: "Recomendada",
+        color: "#9a3412",
+        values: recommendedRoutes,
+      },
+    ],
+  };
 }
 
 function dateTime(value: string | null) {
@@ -325,11 +237,9 @@ export function AdminPilotDashboard() {
   const [report, setReport] = useState<PilotReport | null>(null);
   const [purchaseReport, setPurchaseReport] =
     useState<SimulatedPurchaseReport | null>(null);
-  const [commerceAnalytics, setCommerceAnalytics] =
-    useState<CommerceAnalyticsReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const reportCharts = report ? buildReportCharts(report) : [];
+  const reportChart = report ? buildReportChart(report) : null;
 
   async function loadReport() {
     if (!key.trim()) {
@@ -340,19 +250,16 @@ export function AdminPilotDashboard() {
     setError("");
     try {
       const headers = { "x-directphone-admin-key": key };
-      const [pilotResponse, purchasesResponse, analyticsResponse] = await Promise.all([
+      const [pilotResponse, purchasesResponse] = await Promise.all([
         fetch("/api/admin/pilot/report", { cache: "no-store", headers }),
         fetch("/api/admin/purchases/simulated", { cache: "no-store", headers }),
-        fetch("/api/admin/analytics/commerce", { cache: "no-store", headers }),
       ]);
-      const [pilotPayload, purchasesPayload, analyticsPayload] = (await Promise.all([
+      const [pilotPayload, purchasesPayload] = (await Promise.all([
         pilotResponse.json(),
         purchasesResponse.json(),
-        analyticsResponse.json(),
       ])) as [
         { data: PilotReport } | { error?: { message?: string } },
         { data: SimulatedPurchaseReport } | { error?: { message?: string } },
-        { data: CommerceAnalyticsReport } | { error?: { message?: string } },
       ];
 
       if (!pilotResponse.ok || !("data" in pilotPayload)) {
@@ -369,53 +276,16 @@ export function AdminPilotDashboard() {
             : "No fue posible consultar las compras simuladas.",
         );
       }
-      if (!analyticsResponse.ok || !("data" in analyticsPayload)) {
-        throw new Error(
-          "error" in analyticsPayload
-            ? analyticsPayload.error?.message
-            : "No fue posible consultar las métricas de conversión.",
-        );
-      }
-
       setReport(pilotPayload.data);
       setPurchaseReport(purchasesPayload.data);
-      setCommerceAnalytics(analyticsPayload.data);
     } catch (cause) {
       setReport(null);
       setPurchaseReport(null);
-      setCommerceAnalytics(null);
       setError(
         cause instanceof Error ? cause.message : "No fue posible consultar el reporte.",
       );
     } finally {
       setLoading(false);
-    }
-  }
-
-  async function download(format: "csv" | "json" | "xlsx") {
-    setError("");
-    try {
-      const response = await fetch(`/api/admin/pilot/export?format=${format}`, {
-        cache: "no-store",
-        headers: { "x-directphone-admin-key": key },
-      });
-      if (!response.ok) {
-        const payload = (await response.json()) as { error?: { message?: string } };
-        throw new Error(payload.error?.message ?? "No fue posible generar la exportación.");
-      }
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = `directphone-piloto.${format}`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
-    } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : "No fue posible generar la exportación.",
-      );
     }
   }
 
@@ -445,7 +315,6 @@ export function AdminPilotDashboard() {
                   if (!event.target.value) {
                     setReport(null);
                     setPurchaseReport(null);
-                    setCommerceAnalytics(null);
                   }
                 }}
                 onKeyDown={(event) => {
@@ -476,7 +345,7 @@ export function AdminPilotDashboard() {
         </p>
       )}
 
-      {report && purchaseReport && commerceAnalytics && (
+      {report && purchaseReport && (
         <div className="mt-8 space-y-6 sm:mt-10 sm:space-y-8">
           <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
             {[
@@ -493,59 +362,6 @@ export function AdminPilotDashboard() {
                 </p>
               </div>
             ))}
-          </section>
-
-          <section
-            className={`rounded-3xl border p-6 sm:p-8 ${
-              report.meetsTechnicalCriteria
-                ? "border-black bg-black text-white"
-                : "border-[color:var(--line)] bg-white"
-            }`}
-          >
-            <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
-              <div>
-                <p className="text-xs font-black uppercase tracking-[0.15em] opacity-60">
-                  Verificación técnica
-                </p>
-                <h2 className="mt-3 text-3xl font-extrabold tracking-[-0.035em]">
-                  {report.meetsTechnicalCriteria
-                    ? "Los nueve registros cumplen los criterios técnicos."
-                    : "El piloto todavía no alcanza 9/9 registros íntegros."}
-                </h2>
-                <p className="mt-3 max-w-4xl leading-7 opacity-70">{report.approvalNotice}</p>
-                <p className="mt-3 text-sm font-bold opacity-70">
-                  SQLite: {report.databaseIntegrity.healthy ? "íntegro" : "requiere revisión"}
-                  {` · violaciones de claves foráneas: ${report.databaseIntegrity.foreignKeyViolations}`}
-                </p>
-              </div>
-              <div className="flex shrink-0 flex-col gap-3 sm:flex-row">
-                <button
-                  type="button"
-                  onClick={() => void download("xlsx")}
-                  className={`rounded-full px-5 py-3 text-sm font-black ${
-                    report.meetsTechnicalCriteria
-                      ? "bg-white text-black"
-                      : "border border-black bg-black text-white"
-                  }`}
-                >
-                  Exportar XLSX
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void download("csv")}
-                  className="rounded-full border border-current px-5 py-3 text-sm font-black"
-                >
-                  Exportar CSV
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void download("json")}
-                  className="rounded-full border border-current px-5 py-3 text-sm font-black"
-                >
-                  Exportar JSON
-                </button>
-              </div>
-            </div>
           </section>
 
           <section className="grid gap-4 md:grid-cols-3">
@@ -567,104 +383,55 @@ export function AdminPilotDashboard() {
             ))}
           </section>
 
-          <section aria-labelledby="admin-report-charts-title">
-            <div className="max-w-3xl">
-              <p className="eyebrow">Resumen visual</p>
-              <h2
-                id="admin-report-charts-title"
-                className="mt-3 text-3xl font-extrabold tracking-[-0.04em]"
-              >
-                Gráficas descriptivas de resultados
-              </h2>
-              <p className="mt-3 leading-7 text-[color:var(--muted)]">
-                Se actualizan con cada consulta del reporte. Cada gráfica puede
-                descargarse de forma independiente como una imagen PNG con fondo
-                blanco.
-              </p>
-            </div>
-            <div className="mt-6 grid gap-5 xl:grid-cols-2">
-              {reportCharts.map((chart, index) => (
-                <div
-                  key={chart.fileName}
-                  className={index === reportCharts.length - 1 ? "xl:col-span-2" : ""}
+          {reportChart ? (
+            <section aria-labelledby="admin-report-chart-title">
+              <div className="max-w-3xl">
+                <p className="eyebrow">Comparativo principal</p>
+                <h2
+                  id="admin-report-chart-title"
+                  className="mt-3 text-3xl font-extrabold tracking-[-0.04em]"
                 >
-                  <AdminReportChart
-                    title={chart.title}
-                    description={chart.description}
-                    fileName={chart.fileName}
-                    sampleLabel={chart.sampleLabel}
-                    note={chart.note}
-                    generatedLabel={chart.generatedLabel}
-                    categories={chart.categories}
-                    series={chart.series}
-                  />
-                </div>
-              ))}
-            </div>
-          </section>
+                  Lectura de rutas del piloto
+                </h2>
+                <p className="mt-3 leading-7 text-[color:var(--muted)]">
+                  Contrasta lo que las personas solicitaron con la recomendación que
+                  recibieron al finalizar su recorrido.
+                </p>
+              </div>
+              <div className="mt-6">
+                <AdminReportChart
+                  title={reportChart.title}
+                  description={reportChart.description}
+                  fileName={reportChart.fileName}
+                  sampleLabel={reportChart.sampleLabel}
+                  note={reportChart.note}
+                  generatedLabel={reportChart.generatedLabel}
+                  categories={reportChart.categories}
+                  series={reportChart.series}
+                />
+              </div>
+            </section>
+          ) : null}
 
           <section
-            aria-labelledby="pilot-purchase-intent-title"
+            aria-labelledby="pilot-purchase-intent-details-title"
             className="overflow-hidden rounded-3xl border border-black bg-white"
           >
             <div className="bg-black p-6 text-white sm:p-8">
               <p className="text-xs font-black uppercase tracking-[0.15em] text-white/55">
-                Evidencia histórica del piloto
+                Detalle comercial del piloto
               </p>
               <h2
-                id="pilot-purchase-intent-title"
+                id="pilot-purchase-intent-details-title"
                 className="mt-3 text-3xl font-extrabold tracking-[-0.04em]"
               >
-                Intención de compra en los nueve recorridos
+                Señales de intención en los nueve recorridos
               </h2>
               <p className="mt-3 max-w-4xl text-sm leading-6 text-white/65">
-                Esta lectura usa exclusivamente sesiones completadas e íntegras. En el
-                histórico, la visualización del resultado funciona como indicador de
-                consideración porque esos recorridos preceden la apertura instrumentada
-                del CTA web.
+                Desglosa la necesidad declarada, el origen de las simulaciones y la
+                condición de los equipos elegidos en las sesiones válidas.
               </p>
             </div>
-
-            <ol className="grid gap-px bg-[color:var(--line)] md:grid-cols-3">
-              {[
-                {
-                  stage: "TOFU",
-                  name: "Participación",
-                  value: report.purchaseIntent.sampleSize,
-                  rate: report.purchaseIntent.sampleSize > 0 ? 100 : 0,
-                  description: "Recorridos completados e íntegros que forman la muestra válida.",
-                },
-                {
-                  stage: "MOFU",
-                  name: "Consideración",
-                  value: report.purchaseIntent.resultViewedParticipants,
-                  rate: report.purchaseIntent.considerationRate,
-                  description: "Participantes que visualizaron su resultado o recomendación.",
-                },
-                {
-                  stage: "BOFU",
-                  name: "Decisión simulada",
-                  value: report.purchaseIntent.simulatedPurchaseParticipants,
-                  rate: report.purchaseIntent.observedIntentRate,
-                  description: "Participantes con al menos una simulación vinculada a su sesión.",
-                },
-              ].map((stage) => (
-                <li key={stage.stage} className="bg-white p-6 sm:p-8">
-                  <p className="text-xs font-black uppercase tracking-[0.14em] text-[color:var(--muted)]">
-                    {stage.stage} · {stage.name}
-                  </p>
-                  <p className="mt-4 font-display text-5xl font-semibold tracking-[-0.06em]">
-                    {stage.value}/{report.purchaseIntent.sampleSize}
-                  </p>
-                  <p className="mt-2 text-sm font-extrabold">
-                    {percentage(stage.rate)}% de la muestra
-                  </p>
-                  <p className="mt-3 text-sm leading-6 text-[color:var(--muted)]">
-                    {stage.description}
-                  </p>
-                </li>
-              ))}
-            </ol>
 
             <div className="grid gap-4 p-6 sm:p-8 lg:grid-cols-3">
               <article className="rounded-2xl bg-[color:var(--surface)] p-5">
@@ -735,64 +502,58 @@ export function AdminPilotDashboard() {
                 })}
               </div>
               <p className="mt-5 text-sm leading-6 text-[color:var(--muted)]">
-                Una simulación expresa intención, no una venta. Este histórico no se suma
-                al embudo web porque fue registrado antes del identificador anónimo de
-                visitante y del evento de apertura del CTA.
+                Una simulación expresa intención, no una venta. Los conteos incluyen
+                únicamente registros enlazados a una sesión válida del piloto.
               </p>
             </div>
           </section>
 
           <section
-            aria-labelledby="commerce-funnel-title"
+            aria-labelledby="pilot-funnel-title"
             className="overflow-hidden rounded-3xl border border-[color:var(--line)] bg-white"
           >
             <div className="border-b border-[color:var(--line)] p-6 sm:p-8">
               <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
                 <div>
-                  <p className="eyebrow">Embudo comercial web</p>
+                  <p className="eyebrow">Recorrido histórico del piloto</p>
                   <h2
-                    id="commerce-funnel-title"
+                    id="pilot-funnel-title"
                     className="mt-3 text-3xl font-extrabold tracking-[-0.04em]"
                   >
-                    TOFU, MOFU y BOFU
+                    De la participación a la intención
                   </h2>
                   <p className="mt-3 max-w-3xl leading-7 text-[color:var(--muted)]">
-                    Sigue el avance desde el descubrimiento de la web hasta una decisión
-                    simulada de compra. El conteo representa navegadores únicos estimados,
-                    no personas identificadas.
+                    Resume el avance de las sesiones válidas desde la finalización del
+                    recorrido hasta una intención de compra vinculada.
                   </p>
                 </div>
                 <p className="shrink-0 text-sm text-[color:var(--muted)]">
-                  {commerceAnalytics.firstSeenAt
-                    ? `Desde el ${dateTime(commerceAnalytics.firstSeenAt)}`
-                    : "Sin visitas registradas"}
-                  {` · corte ${dateTime(commerceAnalytics.generatedAt)}`}
+                  Corte {dateTime(report.generatedAt)}
                 </p>
               </div>
 
               <ol className="mt-7 grid gap-3 lg:grid-cols-3">
                 {[
                   {
-                    stage: "TOFU",
-                    label: "Descubrimiento",
-                    value: commerceAnalytics.marketingFunnel.tofuVisitors,
-                    rate:
-                      commerceAnalytics.marketingFunnel.tofuVisitors > 0 ? 100 : 0,
-                    description: "Navegadores únicos que ingresaron a la web.",
+                    stage: "Inicio",
+                    label: "Muestra válida",
+                    value: report.purchaseIntent.sampleSize,
+                    rate: report.purchaseIntent.sampleSize > 0 ? 100 : 0,
+                    description: "Sesiones completadas e íntegras incluidas en el análisis.",
                   },
                   {
-                    stage: "MOFU",
-                    label: "Interés",
-                    value: commerceAnalytics.marketingFunnel.mofuVisitors,
-                    rate: commerceAnalytics.marketingFunnel.tofuToMofuRate,
-                    description: "Navegadores que abrieron el CTA de compra.",
+                    stage: "Consideración",
+                    label: "Resultado consultado",
+                    value: report.purchaseIntent.resultViewedParticipants,
+                    rate: report.purchaseIntent.considerationRate,
+                    description: "Participantes que visualizaron su resultado final.",
                   },
                   {
-                    stage: "BOFU",
-                    label: "Decisión",
-                    value: commerceAnalytics.marketingFunnel.bofuVisitors,
-                    rate: commerceAnalytics.marketingFunnel.tofuToBofuRate,
-                    description: "Navegadores con CTA y simulación confirmada.",
+                    stage: "Intención",
+                    label: "Compra simulada",
+                    value: report.purchaseIntent.simulatedPurchaseParticipants,
+                    rate: report.purchaseIntent.observedIntentRate,
+                    description: "Participantes con una simulación vinculada a su sesión.",
                   },
                 ].map((stage) => (
                   <li
@@ -806,7 +567,7 @@ export function AdminPilotDashboard() {
                       {stage.value}
                     </p>
                     <p className="mt-2 text-sm font-extrabold">
-                      {percentage(stage.rate)}% de TOFU
+                      {percentage(stage.rate)}% de la muestra
                     </p>
                     <p className="mt-2 text-sm leading-6 text-[color:var(--muted)]">
                       {stage.description}
@@ -817,10 +578,10 @@ export function AdminPilotDashboard() {
 
               <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 {[
-                  [commerceAnalytics.visits, "Visitas"],
-                  [commerceAnalytics.pageViews, "Páginas vistas"],
-                  [commerceAnalytics.purchaseIntentEvents, "Aperturas del CTA"],
-                  [commerceAnalytics.confirmedPurchases, "Simulaciones registradas"],
+                  [report.purchaseIntent.sampleSize, "Recorridos válidos"],
+                  [report.purchaseIntent.resultViewedParticipants, "Resultados vistos"],
+                  [report.purchaseIntent.simulatedPurchaseParticipants, "Personas con intención"],
+                  [report.purchaseIntent.simulatedPurchases, "Simulaciones vinculadas"],
                 ].map(([value, label]) => (
                   <div key={label} className="rounded-2xl bg-[color:var(--surface)] p-4">
                     <p className="text-2xl font-black">{value}</p>
@@ -835,19 +596,19 @@ export function AdminPilotDashboard() {
             <div className="grid gap-px bg-[color:var(--line)] md:grid-cols-3">
               {[
                 [
-                  commerceAnalytics.marketingFunnel.tofuToMofuRate,
-                  "TOFU → MOFU",
-                  "Visitantes que abrieron el CTA ÷ visitantes únicos.",
+                  report.purchaseIntent.considerationRate,
+                  "Muestra → consideración",
+                  "Resultados visualizados ÷ sesiones válidas.",
                 ],
                 [
-                  commerceAnalytics.marketingFunnel.mofuToBofuRate,
-                  "MOFU → BOFU",
-                  "Visitantes con CTA y simulación ÷ visitantes que abrieron el CTA.",
+                  report.purchaseIntent.considerationToIntentRate,
+                  "Consideración → intención",
+                  "Participantes con simulación ÷ participantes que vieron su resultado.",
                 ],
                 [
-                  commerceAnalytics.marketingFunnel.tofuToBofuRate,
-                  "TOFU → BOFU",
-                  "Visitantes con CTA y simulación ÷ visitantes únicos.",
+                  report.purchaseIntent.observedIntentRate,
+                  "Muestra → intención",
+                  "Participantes con simulación ÷ sesiones válidas.",
                 ],
               ].map(([value, label, description]) => (
                 <article key={label} className="bg-white p-6 sm:p-8">
@@ -864,12 +625,9 @@ export function AdminPilotDashboard() {
 
             <div className="border-t border-[color:var(--line)] px-6 py-5 text-sm leading-6 text-[color:var(--muted)] sm:px-8">
               <p>
-                Se registraron {commerceAnalytics.purchaseIntentEvents} aperturas del CTA y{" "}
-                {commerceAnalytics.attributedConfirmedPurchases} simulaciones pudieron
-                atribuirse a un navegador anónimo.
-                {commerceAnalytics.unattributedConfirmedPurchases > 0
-                  ? ` ${commerceAnalytics.unattributedConfirmedPurchases} registro(s) anterior(es) no tienen atribución y no entran en la conversión por visitante.`
-                  : ""}
+                Cálculo basado en sesiones completadas e íntegras, resultados visualizados
+                y simulaciones vinculadas mediante el identificador de sesión. Una
+                simulación expresa intención; no equivale a una venta.
               </p>
             </div>
           </section>
@@ -1080,7 +838,6 @@ export function AdminPilotDashboard() {
                     setKey("");
                     setReport(null);
                     setPurchaseReport(null);
-                    setCommerceAnalytics(null);
                     setError("");
                   }}
                   className="self-start rounded-full border border-[color:var(--line-strong)] px-5 py-2.5 text-sm font-bold"

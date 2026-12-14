@@ -163,37 +163,149 @@ export function AdminReportChart({
   }
 
   return (
-    <article className="flex min-w-0 flex-col overflow-hidden rounded-3xl border border-[color:var(--line)] bg-white">
-      <div className="flex flex-col gap-4 border-b border-[color:var(--line)] p-5 sm:flex-row sm:items-start sm:justify-between sm:p-6">
-        <div>
-          <h3 className="text-xl font-extrabold tracking-[-0.025em]">{title}</h3>
+    <article
+      aria-labelledby={`${chartId}-heading`}
+      className="flex min-w-0 flex-col overflow-hidden rounded-3xl border border-[color:var(--line)] bg-white"
+    >
+      <div className="flex flex-col gap-5 border-b border-[color:var(--line)] bg-[color:var(--surface)] p-5 sm:flex-row sm:items-start sm:justify-between sm:p-6">
+        <div className="min-w-0">
+          <h3
+            id={`${chartId}-heading`}
+            className="text-xl font-extrabold tracking-[-0.025em] sm:text-2xl"
+          >
+            {title}
+          </h3>
           <p className="mt-2 max-w-2xl text-sm leading-6 text-[color:var(--muted)]">
             {description}
           </p>
-          <p className="mt-3 text-xs font-black uppercase tracking-[0.08em] text-neutral-700">
-            {sampleLabel}
-          </p>
-          <p className="mt-2 max-w-2xl text-xs leading-5 text-[color:var(--muted)]">
-            {note} {generatedLabel}.
-          </p>
+          <div className="mt-4 flex flex-wrap items-center gap-2 text-xs font-bold">
+            <span className="rounded-full border border-[color:var(--line)] bg-white px-3 py-1.5">
+              {sampleLabel}
+            </span>
+          </div>
         </div>
         <button
           type="button"
           disabled={downloadState === "downloading"}
           onClick={() => void downloadPng()}
-          className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-full border border-black px-5 text-sm font-black transition hover:bg-black hover:text-white disabled:cursor-wait disabled:opacity-60"
+          className="inline-flex min-h-11 w-full shrink-0 items-center justify-center gap-2 rounded-full border border-black bg-white px-5 text-sm font-black transition hover:bg-black hover:text-white disabled:cursor-wait disabled:opacity-60 sm:w-auto"
         >
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            className="size-4"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+          >
+            <path d="M12 3v12m0 0 4-4m-4 4-4-4M5 20h14" />
+          </svg>
           {downloadState === "downloading" ? "Generando…" : "Descargar PNG"}
         </button>
       </div>
 
-      <div className="overflow-x-auto p-4 sm:p-5" tabIndex={0}>
+      <figure
+        aria-describedby={`${chartId}-data-summary`}
+        className="min-w-0 p-5 sm:p-6"
+      >
+        <figcaption id={`${chartId}-data-summary`} className="sr-only">
+          {dataSummary}
+        </figcaption>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs font-black uppercase tracking-[0.12em] text-[color:var(--muted)]">
+            Personas por ruta
+          </p>
+          <ul className="flex flex-wrap items-center gap-x-5 gap-y-2" aria-label="Series">
+            {safeSeries.map((entry) => (
+              <li key={entry.label} className="flex items-center gap-2 text-xs font-extrabold">
+                <span
+                  aria-hidden="true"
+                  className="size-2.5 rounded-full"
+                  style={{ backgroundColor: entry.color }}
+                />
+                {entry.label}
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <div className="mt-5 grid grid-cols-[minmax(0,1fr)_2.25rem] items-end gap-3 sm:grid-cols-[10rem_minmax(0,1fr)_2.25rem] sm:gap-5">
+          <span className="hidden sm:block" aria-hidden="true" />
+          <div
+            aria-hidden="true"
+            className="flex justify-between px-0.5 text-[11px] font-bold text-[color:var(--muted)]"
+          >
+            <span>0</span>
+            <span>{maximum}</span>
+          </div>
+          <span aria-hidden="true" />
+        </div>
+
+        <div className="divide-y divide-[color:var(--line)]">
+          {categories.map((category, categoryIndex) => (
+            <div
+              key={category}
+              className="min-w-0 py-4 sm:grid sm:grid-cols-[10rem_minmax(0,1fr)] sm:items-center sm:gap-5"
+            >
+              <p className="mb-3 text-sm font-extrabold sm:mb-0">{category}</p>
+              <div className="min-w-0 space-y-2.5">
+                {safeSeries.map((entry) => {
+                  const value = Math.max(0, entry.values[categoryIndex] ?? 0);
+                  const percentageWidth = Math.min(100, (value / maximum) * 100);
+
+                  return (
+                    <div
+                      key={entry.label}
+                      className="grid min-w-0 grid-cols-[minmax(0,1fr)_2.25rem] items-center gap-3"
+                    >
+                      <div
+                        role="progressbar"
+                        aria-label={`${category}, ${entry.label}: ${value}`}
+                        aria-valuemin={0}
+                        aria-valuemax={maximum}
+                        aria-valuenow={value}
+                        className="relative h-5 min-w-0 overflow-hidden rounded-full bg-[color:var(--surface-muted)]"
+                      >
+                        {[25, 50, 75].map((position) => (
+                          <span
+                            key={position}
+                            aria-hidden="true"
+                            className="absolute inset-y-0 border-l border-white/70"
+                            style={{ left: `${position}%` }}
+                          />
+                        ))}
+                        <span
+                          aria-hidden="true"
+                          className="absolute inset-y-0 left-0 rounded-full"
+                          style={{
+                            width: `${percentageWidth}%`,
+                            backgroundColor: entry.color,
+                          }}
+                        />
+                      </div>
+                      <span className="text-right text-sm font-black tabular-nums">
+                        {value}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      </figure>
+
+      <div className="flex flex-col gap-1 border-t border-[color:var(--line)] bg-[color:var(--surface)] px-5 py-4 text-xs leading-5 text-[color:var(--muted)] sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <p>{note}</p>
+        <p className="shrink-0 font-bold">{generatedLabel}</p>
+      </div>
+
+      <div hidden>
         <svg
           ref={svgRef}
           viewBox={`0 0 ${VIEWBOX_WIDTH} ${chartHeight}`}
-          role="img"
-          aria-labelledby={`${chartId}-title ${chartId}-description`}
-          className="h-auto min-w-[42rem] w-full"
+          aria-hidden="true"
         >
           <title id={`${chartId}-title`}>{title}</title>
           <desc id={`${chartId}-description`}>
