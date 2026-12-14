@@ -57,6 +57,27 @@ type PilotReport = {
     | "meets_technical_criteria";
   meetsTechnicalCriteria: boolean;
   approvalNotice: string;
+  purchaseIntent: {
+    sampleSize: number;
+    resultViewedParticipants: number;
+    simulatedPurchaseParticipants: number;
+    simulatedPurchases: number;
+    declaredBuyParticipants: number;
+    considerationRate: number;
+    observedIntentRate: number;
+    declaredBuyRate: number;
+    considerationToIntentRate: number;
+    byCondition: Record<"NEW" | "USED", number>;
+    bySource: Record<SimulatedPurchaseSource, number>;
+    byUniversity: Record<
+      University,
+      {
+        sampleSize: number;
+        simulatedPurchaseParticipants: number;
+        observedIntentRate: number;
+      }
+    >;
+  };
   participants: PilotReportParticipant[];
 };
 
@@ -102,6 +123,14 @@ type CommerceAnalyticsReport = {
   intentRate: number;
   conversionRate: number;
   intentToConfirmationRate: number;
+  marketingFunnel: {
+    tofuVisitors: number;
+    mofuVisitors: number;
+    bofuVisitors: number;
+    tofuToMofuRate: number;
+    mofuToBofuRate: number;
+    tofuToBofuRate: number;
+  };
 };
 
 const universityLabels: Record<University, string> = {
@@ -575,23 +604,162 @@ export function AdminPilotDashboard() {
           </section>
 
           <section
+            aria-labelledby="pilot-purchase-intent-title"
+            className="overflow-hidden rounded-3xl border border-black bg-white"
+          >
+            <div className="bg-black p-6 text-white sm:p-8">
+              <p className="text-xs font-black uppercase tracking-[0.15em] text-white/55">
+                Evidencia histórica del piloto
+              </p>
+              <h2
+                id="pilot-purchase-intent-title"
+                className="mt-3 text-3xl font-extrabold tracking-[-0.04em]"
+              >
+                Intención de compra en los nueve recorridos
+              </h2>
+              <p className="mt-3 max-w-4xl text-sm leading-6 text-white/65">
+                Esta lectura usa exclusivamente sesiones completadas e íntegras. En el
+                histórico, la visualización del resultado funciona como indicador de
+                consideración porque esos recorridos preceden la apertura instrumentada
+                del CTA web.
+              </p>
+            </div>
+
+            <ol className="grid gap-px bg-[color:var(--line)] md:grid-cols-3">
+              {[
+                {
+                  stage: "TOFU",
+                  name: "Participación",
+                  value: report.purchaseIntent.sampleSize,
+                  rate: report.purchaseIntent.sampleSize > 0 ? 100 : 0,
+                  description: "Recorridos completados e íntegros que forman la muestra válida.",
+                },
+                {
+                  stage: "MOFU",
+                  name: "Consideración",
+                  value: report.purchaseIntent.resultViewedParticipants,
+                  rate: report.purchaseIntent.considerationRate,
+                  description: "Participantes que visualizaron su resultado o recomendación.",
+                },
+                {
+                  stage: "BOFU",
+                  name: "Decisión simulada",
+                  value: report.purchaseIntent.simulatedPurchaseParticipants,
+                  rate: report.purchaseIntent.observedIntentRate,
+                  description: "Participantes con al menos una simulación vinculada a su sesión.",
+                },
+              ].map((stage) => (
+                <li key={stage.stage} className="bg-white p-6 sm:p-8">
+                  <p className="text-xs font-black uppercase tracking-[0.14em] text-[color:var(--muted)]">
+                    {stage.stage} · {stage.name}
+                  </p>
+                  <p className="mt-4 font-display text-5xl font-semibold tracking-[-0.06em]">
+                    {stage.value}/{report.purchaseIntent.sampleSize}
+                  </p>
+                  <p className="mt-2 text-sm font-extrabold">
+                    {percentage(stage.rate)}% de la muestra
+                  </p>
+                  <p className="mt-3 text-sm leading-6 text-[color:var(--muted)]">
+                    {stage.description}
+                  </p>
+                </li>
+              ))}
+            </ol>
+
+            <div className="grid gap-4 p-6 sm:p-8 lg:grid-cols-3">
+              <article className="rounded-2xl bg-[color:var(--surface)] p-5">
+                <p className="text-xs font-black uppercase tracking-[0.12em] text-[color:var(--muted)]">
+                  Compra declarada al inicio
+                </p>
+                <p className="mt-3 text-3xl font-black">
+                  {report.purchaseIntent.declaredBuyParticipants}/
+                  {report.purchaseIntent.sampleSize}
+                </p>
+                <p className="mt-2 text-sm text-[color:var(--muted)]">
+                  {percentage(report.purchaseIntent.declaredBuyRate)}% eligió compra como
+                  necesidad inicial. Es una señal declarada, no una etapa del embudo.
+                </p>
+              </article>
+              <article className="rounded-2xl bg-[color:var(--surface)] p-5">
+                <p className="text-xs font-black uppercase tracking-[0.12em] text-[color:var(--muted)]">
+                  Simulaciones vinculadas
+                </p>
+                <p className="mt-3 text-3xl font-black">
+                  {report.purchaseIntent.simulatedPurchases}
+                </p>
+                <p className="mt-2 text-sm text-[color:var(--muted)]">
+                  {report.purchaseIntent.bySource.RECOMMENDATION_PRIMARY} desde la
+                  recomendación principal y{" "}
+                  {report.purchaseIntent.bySource.RECOMMENDATION_ALTERNATIVE} desde una
+                  alternativa; {report.purchaseIntent.bySource.PRODUCT_DETAIL} desde una
+                  ficha de producto.
+                </p>
+              </article>
+              <article className="rounded-2xl bg-[color:var(--surface)] p-5">
+                <p className="text-xs font-black uppercase tracking-[0.12em] text-[color:var(--muted)]">
+                  Condición elegida
+                </p>
+                <p className="mt-3 text-3xl font-black">
+                  {report.purchaseIntent.byCondition.NEW} nuevos ·{" "}
+                  {report.purchaseIntent.byCondition.USED} usados
+                </p>
+                <p className="mt-2 text-sm text-[color:var(--muted)]">
+                  Distribución de las simulaciones atribuibles a la muestra histórica.
+                </p>
+              </article>
+            </div>
+
+            <div className="border-t border-[color:var(--line)] px-6 py-6 sm:px-8">
+              <p className="text-xs font-black uppercase tracking-[0.12em] text-[color:var(--muted)]">
+                BOFU histórico por universidad
+              </p>
+              <div className="mt-4 grid gap-3 md:grid-cols-3">
+                {universityOrder.map((university) => {
+                  const summary = report.purchaseIntent.byUniversity[university];
+                  return (
+                    <div
+                      key={university}
+                      className="rounded-2xl border border-[color:var(--line)] p-4"
+                    >
+                      <p className="text-sm font-extrabold">
+                        {universityLabels[university]}
+                      </p>
+                      <p className="mt-2 text-2xl font-black">
+                        {summary.simulatedPurchaseParticipants}/{summary.sampleSize}
+                      </p>
+                      <p className="mt-1 text-xs text-[color:var(--muted)]">
+                        {percentage(summary.observedIntentRate)}% con intención observada
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+              <p className="mt-5 text-sm leading-6 text-[color:var(--muted)]">
+                Una simulación expresa intención, no una venta. Este histórico no se suma
+                al embudo web porque fue registrado antes del identificador anónimo de
+                visitante y del evento de apertura del CTA.
+              </p>
+            </div>
+          </section>
+
+          <section
             aria-labelledby="commerce-funnel-title"
             className="overflow-hidden rounded-3xl border border-[color:var(--line)] bg-white"
           >
             <div className="border-b border-[color:var(--line)] p-6 sm:p-8">
               <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
                 <div>
-                  <p className="eyebrow">Embudo comercial</p>
+                  <p className="eyebrow">Embudo comercial web</p>
                   <h2
                     id="commerce-funnel-title"
                     className="mt-3 text-3xl font-extrabold tracking-[-0.04em]"
                   >
-                    Visitas, intención y conversión
+                    TOFU, MOFU y BOFU
                   </h2>
                   <p className="mt-3 max-w-3xl leading-7 text-[color:var(--muted)]">
-                    El conteo representa navegadores únicos estimados, no personas
-                    identificadas. Un visitante que borra los datos del sitio o usa otro
-                    dispositivo puede contarse de nuevo.
+                    Sigue el avance desde el descubrimiento de la web hasta una decisión
+                    simulada de compra. El conteo representa navegadores únicos estimados,
+                    no personas identificadas.
                   </p>
                 </div>
                 <p className="shrink-0 text-sm text-[color:var(--muted)]">
@@ -602,23 +770,61 @@ export function AdminPilotDashboard() {
                 </p>
               </div>
 
-              <div className="mt-7 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+              <ol className="mt-7 grid gap-3 lg:grid-cols-3">
                 {[
-                  [commerceAnalytics.uniqueVisitors, "Visitantes únicos"],
+                  {
+                    stage: "TOFU",
+                    label: "Descubrimiento",
+                    value: commerceAnalytics.marketingFunnel.tofuVisitors,
+                    rate:
+                      commerceAnalytics.marketingFunnel.tofuVisitors > 0 ? 100 : 0,
+                    description: "Navegadores únicos que ingresaron a la web.",
+                  },
+                  {
+                    stage: "MOFU",
+                    label: "Interés",
+                    value: commerceAnalytics.marketingFunnel.mofuVisitors,
+                    rate: commerceAnalytics.marketingFunnel.tofuToMofuRate,
+                    description: "Navegadores que abrieron el CTA de compra.",
+                  },
+                  {
+                    stage: "BOFU",
+                    label: "Decisión",
+                    value: commerceAnalytics.marketingFunnel.bofuVisitors,
+                    rate: commerceAnalytics.marketingFunnel.tofuToBofuRate,
+                    description: "Navegadores con CTA y simulación confirmada.",
+                  },
+                ].map((stage) => (
+                  <li
+                    key={stage.stage}
+                    className="rounded-2xl border border-[color:var(--line)] bg-[color:var(--surface)] p-5"
+                  >
+                    <p className="text-xs font-black uppercase tracking-[0.14em] text-[color:var(--muted)]">
+                      {stage.stage} · {stage.label}
+                    </p>
+                    <p className="font-display text-4xl font-semibold tracking-[-0.055em]">
+                      {stage.value}
+                    </p>
+                    <p className="mt-2 text-sm font-extrabold">
+                      {percentage(stage.rate)}% de TOFU
+                    </p>
+                    <p className="mt-2 text-sm leading-6 text-[color:var(--muted)]">
+                      {stage.description}
+                    </p>
+                  </li>
+                ))}
+              </ol>
+
+              <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {[
                   [commerceAnalytics.visits, "Visitas"],
                   [commerceAnalytics.pageViews, "Páginas vistas"],
-                  [commerceAnalytics.purchaseIntentVisitors, "Visitantes con intención"],
-                  [commerceAnalytics.confirmedPurchaseVisitors, "Visitantes que confirmaron"],
-                  [commerceAnalytics.confirmedPurchases, "Simulaciones confirmadas"],
+                  [commerceAnalytics.purchaseIntentEvents, "Aperturas del CTA"],
+                  [commerceAnalytics.confirmedPurchases, "Simulaciones registradas"],
                 ].map(([value, label]) => (
-                  <div
-                    key={label}
-                    className="rounded-2xl bg-[color:var(--surface)] p-4"
-                  >
-                    <p className="font-display text-4xl font-semibold tracking-[-0.055em]">
-                      {value}
-                    </p>
-                    <p className="mt-2 text-[10px] font-black uppercase leading-4 tracking-[0.1em] text-[color:var(--muted)]">
+                  <div key={label} className="rounded-2xl bg-[color:var(--surface)] p-4">
+                    <p className="text-2xl font-black">{value}</p>
+                    <p className="mt-1 text-[10px] font-black uppercase tracking-[0.1em] text-[color:var(--muted)]">
                       {label}
                     </p>
                   </div>
@@ -629,19 +835,19 @@ export function AdminPilotDashboard() {
             <div className="grid gap-px bg-[color:var(--line)] md:grid-cols-3">
               {[
                 [
-                  commerceAnalytics.intentRate,
-                  "Tasa de interés",
+                  commerceAnalytics.marketingFunnel.tofuToMofuRate,
+                  "TOFU → MOFU",
                   "Visitantes que abrieron el CTA ÷ visitantes únicos.",
                 ],
                 [
-                  commerceAnalytics.conversionRate,
-                  "Conversión",
-                  "Visitantes que confirmaron una simulación ÷ visitantes únicos.",
+                  commerceAnalytics.marketingFunnel.mofuToBofuRate,
+                  "MOFU → BOFU",
+                  "Visitantes con CTA y simulación ÷ visitantes que abrieron el CTA.",
                 ],
                 [
-                  commerceAnalytics.intentToConfirmationRate,
-                  "Confirmación desde intención",
-                  "Visitantes que abrieron el CTA y confirmaron ÷ visitantes con intención.",
+                  commerceAnalytics.marketingFunnel.tofuToBofuRate,
+                  "TOFU → BOFU",
+                  "Visitantes con CTA y simulación ÷ visitantes únicos.",
                 ],
               ].map(([value, label, description]) => (
                 <article key={label} className="bg-white p-6 sm:p-8">

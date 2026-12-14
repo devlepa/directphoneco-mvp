@@ -832,6 +832,7 @@ export class PilotRepository {
              FROM analytics_events event
              WHERE event.visitor_id = purchase.visitor_id
                AND event.event_type = 'PURCHASE_CTA_OPENED'
+               AND event.occurred_at <= purchase.created_at
            )`,
       )
       .get() as { total: number };
@@ -841,6 +842,13 @@ export class PilotRepository {
     const confirmedPurchaseVisitors = Number(purchaseRow.visitors);
     const confirmedPurchases = Number(purchaseRow.total);
     const attributedConfirmedPurchases = Number(purchaseRow.attributed ?? 0);
+    const completedFunnelVisitors = Number(completedFunnelRow.total);
+    const intentRate = percentage(purchaseIntentVisitors, uniqueVisitors);
+    const conversionRate = percentage(confirmedPurchaseVisitors, uniqueVisitors);
+    const intentToConfirmationRate = percentage(
+      completedFunnelVisitors,
+      purchaseIntentVisitors,
+    );
 
     return {
       generatedAt: this.now().toISOString(),
@@ -855,12 +863,17 @@ export class PilotRepository {
       attributedConfirmedPurchases,
       unattributedConfirmedPurchases:
         confirmedPurchases - attributedConfirmedPurchases,
-      intentRate: percentage(purchaseIntentVisitors, uniqueVisitors),
-      conversionRate: percentage(confirmedPurchaseVisitors, uniqueVisitors),
-      intentToConfirmationRate: percentage(
-        Number(completedFunnelRow.total),
-        purchaseIntentVisitors,
-      ),
+      intentRate,
+      conversionRate,
+      intentToConfirmationRate,
+      marketingFunnel: {
+        tofuVisitors: uniqueVisitors,
+        mofuVisitors: purchaseIntentVisitors,
+        bofuVisitors: completedFunnelVisitors,
+        tofuToMofuRate: intentRate,
+        mofuToBofuRate: intentToConfirmationRate,
+        tofuToBofuRate: percentage(completedFunnelVisitors, uniqueVisitors),
+      },
     };
   }
 
@@ -1473,6 +1486,108 @@ export class PilotRepository {
         ? "integrity_errors"
         : "pending_real_participation";
 
+    const eligibleParticipants = participantReports.filter(
+      (participant) =>
+        participant.sessionId !== null &&
+        participant.sessionState === "completed" &&
+        participant.integral,
+    );
+    const eligibleSessionIds = eligibleParticipants.flatMap((participant) =>
+      participant.sessionId === null ? [] : [participant.sessionId],
+    );
+    const linkedPurchases = (
+      eligibleSessionIds.length === 0
+        ? []
+        : this.db
+            .prepare(
+              `SELECT session_id, condition_snapshot, source
+               FROM simulated_purchases
+               WHERE status = 'confirmed'
+                 AND session_id IN (${eligibleSessionIds.map(() => "?").join(", ")})`,
+            )
+            .all(...eligibleSessionIds)
+    ) as Array<
+      Pick<SimulatedPurchaseRow, "session_id" | "condition_snapshot" | "source">
+    >;
+    const simulatedPurchaseSessionIds = new Set(
+      linkedPurchases.flatMap((purchase) =>
+        purchase.session_id === null ? [] : [purchase.session_id],
+      ),
+    );
+    const resultViewedParticipants = eligibleParticipants.filter(
+      (participant) => participant.resultViewed,
+    ).length;
+    const declaredBuyParticipants = eligibleParticipants.filter(
+      (participant) => participant.requestedRoute === "BUY",
+    ).length;
+    const byCondition: PilotReport["purchaseIntent"]["byCondition"] = {
+      NEW: 0,
+      USED: 0,
+    };
+    const bySource: PilotReport["purchaseIntent"]["bySource"] = {
+      PRODUCT_DETAIL: 0,
+      RECOMMENDATION_PRIMARY: 0,
+      RECOMMENDATION_ALTERNATIVE: 0,
+    };
+    const byUniversity: PilotReport["purchaseIntent"]["byUniversity"] = {
+      SERGIO_ARBOLEDA: {
+        sampleSize: 0,
+        simulatedPurchaseParticipants: 0,
+        observedIntentRate: 0,
+      },
+      EAN: {
+        sampleSize: 0,
+        simulatedPurchaseParticipants: 0,
+        observedIntentRate: 0,
+      },
+      SANTO_TOMAS: {
+        sampleSize: 0,
+        simulatedPurchaseParticipants: 0,
+        observedIntentRate: 0,
+      },
+    };
+
+    for (const purchase of linkedPurchases) {
+      byCondition[purchase.condition_snapshot] += 1;
+      bySource[purchase.source] += 1;
+    }
+    for (const participant of eligibleParticipants) {
+      const universitySummary = byUniversity[participant.university];
+      universitySummary.sampleSize += 1;
+      if (
+        participant.sessionId !== null &&
+        simulatedPurchaseSessionIds.has(participant.sessionId)
+      ) {
+        universitySummary.simulatedPurchaseParticipants += 1;
+      }
+    }
+    for (const universitySummary of Object.values(byUniversity)) {
+      universitySummary.observedIntentRate = percentage(
+        universitySummary.simulatedPurchaseParticipants,
+        universitySummary.sampleSize,
+      );
+    }
+
+    const sampleSize = eligibleParticipants.length;
+    const simulatedPurchaseParticipants = simulatedPurchaseSessionIds.size;
+    const purchaseIntent: PilotReport["purchaseIntent"] = {
+      sampleSize,
+      resultViewedParticipants,
+      simulatedPurchaseParticipants,
+      simulatedPurchases: linkedPurchases.length,
+      declaredBuyParticipants,
+      considerationRate: percentage(resultViewedParticipants, sampleSize),
+      observedIntentRate: percentage(simulatedPurchaseParticipants, sampleSize),
+      declaredBuyRate: percentage(declaredBuyParticipants, sampleSize),
+      considerationToIntentRate: percentage(
+        simulatedPurchaseParticipants,
+        resultViewedParticipants,
+      ),
+      byCondition,
+      bySource,
+      byUniversity,
+    };
+
     return {
       generatedAt,
       totalCodes: participants.length,
@@ -1487,6 +1602,7 @@ export class PilotRepository {
       meetsTechnicalCriteria,
       approvalNotice:
         "La verificación técnica no sustituye la confirmación humana de que los nueve recorridos fueron realizados por los participantes reales.",
+      purchaseIntent,
       participants: participantReports,
     };
   }

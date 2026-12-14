@@ -15,6 +15,8 @@ import {
   progressResponsesSchema,
   recommendationInputSchema,
   saveResponsesRequestSchema,
+  type ParticipantCode,
+  type ProgressResponses,
   type RecommendationInput,
 } from "./schemas";
 
@@ -183,11 +185,53 @@ function catalogRecommendation(): RecommendationInput {
   };
 }
 
-function recordPilotInputEvents(repository: PilotRepository, sessionId: string) {
+function catalogRecommendationForCondition(
+  condition: "NEW" | "USED",
+): RecommendationInput {
+  const base = catalogRecommendation();
+  if (condition === "NEW") return base;
+
+  const usedProduct = catalogOffers.find((product) => product.condition === "USED");
+  assert.ok(usedProduct);
+  const usedAlternative = base.alternativesEvaluated.find(
+    (alternative) => alternative.route === "BUY_USED",
+  );
+  const newAlternative = base.alternativesEvaluated.find(
+    (alternative) => alternative.route === "BUY_NEW",
+  );
+  const repairAlternative = base.alternativesEvaluated.find(
+    (alternative) => alternative.route === "REPAIR",
+  );
+  const tradeInAlternative = base.alternativesEvaluated.find(
+    (alternative) => alternative.route === "TRADE_IN",
+  );
+  assert.ok(usedAlternative);
+  assert.ok(newAlternative);
+  assert.ok(repairAlternative);
+  assert.ok(tradeInAlternative);
+  return {
+    ...base,
+    primaryRoute: "BUY_USED",
+    recommendedProductId: usedProduct.id,
+    displayedPriceCop: usedProduct.priceCop,
+    alternativesEvaluated: [
+      { ...usedAlternative, priorityRank: 1 },
+      { ...newAlternative, priorityRank: 2 },
+      { ...repairAlternative, priorityRank: 3 },
+      { ...tradeInAlternative, priorityRank: 4 },
+    ],
+  };
+}
+
+function recordPilotInputEvents(
+  repository: PilotRepository,
+  sessionId: string,
+  requestedRoute: NonNullable<ProgressResponses["routeRequested"]> = "BUY",
+) {
   repository.recordEvent(sessionId, {
     type: "ROUTE_SELECTED",
     stage: "NEEDS",
-    data: { requestedRoute: "BUY" },
+    data: { requestedRoute },
     idempotencyKey: randomUUID(),
   });
   repository.recordEvent(sessionId, {
@@ -198,11 +242,15 @@ function recordPilotInputEvents(repository: PilotRepository, sessionId: string) 
   });
 }
 
-function recordPilotResultEvent(repository: PilotRepository, sessionId: string) {
+function recordPilotResultEvent(
+  repository: PilotRepository,
+  sessionId: string,
+  primaryRoute: RecommendationInput["primaryRoute"] = "BUY_USED",
+) {
   repository.recordEvent(sessionId, {
     type: "RESULT_VIEWED",
     stage: "RESULT",
-    data: { primaryRoute: "BUY_USED" },
+    data: { primaryRoute },
     idempotencyKey: randomUUID(),
   });
 }
@@ -724,6 +772,12 @@ describe("PilotRepository integration", () => {
       idempotencyKey: randomUUID(),
     });
     repository.createSimulatedPurchase({
+      visitorId: visitorTwo,
+      productId: productOne.id,
+      source: "PRODUCT_DETAIL",
+      idempotencyKey: randomUUID(),
+    });
+    repository.createSimulatedPurchase({
       productId: productOne.id,
       source: "PRODUCT_DETAIL",
       idempotencyKey: randomUUID(),
@@ -736,13 +790,21 @@ describe("PilotRepository integration", () => {
     assert.equal(report.pageViews, 3);
     assert.equal(report.purchaseIntentVisitors, 1);
     assert.equal(report.purchaseIntentEvents, 1);
-    assert.equal(report.confirmedPurchaseVisitors, 1);
-    assert.equal(report.confirmedPurchases, 3);
-    assert.equal(report.attributedConfirmedPurchases, 2);
+    assert.equal(report.confirmedPurchaseVisitors, 2);
+    assert.equal(report.confirmedPurchases, 4);
+    assert.equal(report.attributedConfirmedPurchases, 3);
     assert.equal(report.unattributedConfirmedPurchases, 1);
     assert.equal(report.intentRate, 50);
-    assert.equal(report.conversionRate, 50);
+    assert.equal(report.conversionRate, 100);
     assert.equal(report.intentToConfirmationRate, 100);
+    assert.deepEqual(report.marketingFunnel, {
+      tofuVisitors: 2,
+      mofuVisitors: 1,
+      bofuVisitors: 1,
+      tofuToMofuRate: 50,
+      mofuToBofuRate: 100,
+      tofuToBofuRate: 50,
+    });
     repository.close();
   });
 
@@ -960,7 +1022,33 @@ describe("PilotRepository integration", () => {
 
   it("completa y conserva nueve recorridos íntegros con distribución 3+3+3", () => {
     const { repository, path } = createTestRepository();
+    const routeByParticipant = {
+      "SA-01": "BUY",
+      "SA-02": "BUY",
+      "SA-03": "BUY",
+      "EAN-01": "UNSURE",
+      "EAN-02": "UNSURE",
+      "EAN-03": "UNSURE",
+      "USTA-01": "UNSURE",
+      "USTA-02": "TRADE_IN",
+      "USTA-03": "REPAIR",
+    } satisfies Record<ParticipantCode, NonNullable<ProgressResponses["routeRequested"]>>;
+    const newPrimaryParticipants = new Set<ParticipantCode>([
+      "SA-01",
+      "SA-02",
+      "USTA-03",
+    ]);
+    const newProduct = catalogOffers.find((product) => product.condition === "NEW");
+    const usedProduct = catalogOffers.find((product) => product.condition === "USED");
+    assert.ok(newProduct);
+    assert.ok(usedProduct);
+
     for (const participantCode of participantCodeSchema.options) {
+      const requestedRoute = routeByParticipant[participantCode];
+      const primaryCondition = newPrimaryParticipants.has(participantCode)
+        ? "NEW"
+        : "USED";
+      const recommendationInput = catalogRecommendationForCondition(primaryCondition);
       const session = repository.createOrResumeSession({
         modality: "pilot",
         ...pilotNotice,
@@ -969,18 +1057,54 @@ describe("PilotRepository integration", () => {
         appVersion: "test-nine",
         restartIncomplete: false,
       });
-      recordPilotInputEvents(repository, session.session.id);
+      recordPilotInputEvents(repository, session.session.id, requestedRoute);
       repository.saveProgress(session.session.id, {
         idempotencyKey: randomUUID(),
-        responses: completeResponses(),
-        recommendation: recommendation(),
+        responses: {
+          ...completeResponses(),
+          routeRequested: requestedRoute,
+          ...(requestedRoute === "REPAIR" || requestedRoute === "TRADE_IN"
+            ? {
+                hasCurrentIphone: true,
+                currentModel: "iPhone 11",
+                currentStorageGb: 128,
+              }
+            : {}),
+        },
+        recommendation: recommendationInput,
       });
-      recordPilotResultEvent(repository, session.session.id);
+      recordPilotResultEvent(
+        repository,
+        session.session.id,
+        recommendationInput.primaryRoute,
+      );
       repository.finalizeSession(session.session.id, {
         resultViewed: true,
         idempotencyKey: randomUUID(),
       });
+
+      if (participantCode !== "USTA-02") {
+        const isAlternative = participantCode === "USTA-03";
+        repository.createSimulatedPurchase({
+          productId: isAlternative
+            ? usedProduct.id
+            : primaryCondition === "NEW"
+              ? newProduct.id
+              : usedProduct.id,
+          source: isAlternative
+            ? "RECOMMENDATION_ALTERNATIVE"
+            : "RECOMMENDATION_PRIMARY",
+          sessionId: session.session.id,
+          idempotencyKey: randomUUID(),
+        });
+      }
     }
+
+    repository.createSimulatedPurchase({
+      productId: newProduct.id,
+      source: "PRODUCT_DETAIL",
+      idempotencyKey: randomUUID(),
+    });
 
     const report = repository.getPilotReport();
     assert.equal(report.completed, 9);
@@ -994,6 +1118,39 @@ describe("PilotRepository integration", () => {
       Object.values(report.distribution).map((value) => value.completed),
       [3, 3, 3],
     );
+    assert.equal(report.purchaseIntent.sampleSize, 9);
+    assert.equal(report.purchaseIntent.resultViewedParticipants, 9);
+    assert.equal(report.purchaseIntent.considerationRate, 100);
+    assert.equal(report.purchaseIntent.declaredBuyParticipants, 3);
+    assert.equal(report.purchaseIntent.declaredBuyRate, 33.33);
+    assert.equal(report.purchaseIntent.simulatedPurchaseParticipants, 8);
+    assert.equal(report.purchaseIntent.simulatedPurchases, 8);
+    assert.equal(report.purchaseIntent.observedIntentRate, 88.89);
+    assert.equal(report.purchaseIntent.considerationToIntentRate, 88.89);
+    assert.deepEqual(report.purchaseIntent.byCondition, { NEW: 2, USED: 6 });
+    assert.deepEqual(report.purchaseIntent.bySource, {
+      PRODUCT_DETAIL: 0,
+      RECOMMENDATION_PRIMARY: 7,
+      RECOMMENDATION_ALTERNATIVE: 1,
+    });
+    assert.deepEqual(report.purchaseIntent.byUniversity, {
+      SERGIO_ARBOLEDA: {
+        sampleSize: 3,
+        simulatedPurchaseParticipants: 3,
+        observedIntentRate: 100,
+      },
+      EAN: {
+        sampleSize: 3,
+        simulatedPurchaseParticipants: 3,
+        observedIntentRate: 100,
+      },
+      SANTO_TOMAS: {
+        sampleSize: 3,
+        simulatedPurchaseParticipants: 2,
+        observedIntentRate: 66.67,
+      },
+    });
+    assert.equal(repository.getSimulatedPurchaseReport().total, 9);
     const json = JSON.parse(repository.exportPilotJson()) as {
       exportVersion: string;
       records: Array<{ events: unknown[] }>;
@@ -1010,7 +1167,10 @@ describe("PilotRepository integration", () => {
     repository.close();
 
     const reopened = new PilotRepository(path);
-    assert.equal(reopened.getPilotReport().meetsTechnicalCriteria, true);
+    const reopenedReport = reopened.getPilotReport();
+    assert.equal(reopenedReport.meetsTechnicalCriteria, true);
+    assert.equal(reopenedReport.purchaseIntent.simulatedPurchaseParticipants, 8);
+    assert.equal(reopenedReport.purchaseIntent.observedIntentRate, 88.89);
     reopened.close();
   });
 

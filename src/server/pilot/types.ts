@@ -91,6 +91,14 @@ export type CommerceAnalyticsReport = {
   intentRate: number;
   conversionRate: number;
   intentToConfirmationRate: number;
+  marketingFunnel: {
+    tofuVisitors: number;
+    mofuVisitors: number;
+    bofuVisitors: number;
+    tofuToMofuRate: number;
+    mofuToBofuRate: number;
+    tofuToBofuRate: number;
+  };
 };
 
 export type SessionEventDto = {
@@ -150,6 +158,27 @@ export type PilotReport = {
     | "meets_technical_criteria";
   meetsTechnicalCriteria: boolean;
   approvalNotice: string;
+  purchaseIntent: {
+    sampleSize: number;
+    resultViewedParticipants: number;
+    simulatedPurchaseParticipants: number;
+    simulatedPurchases: number;
+    declaredBuyParticipants: number;
+    considerationRate: number;
+    observedIntentRate: number;
+    declaredBuyRate: number;
+    considerationToIntentRate: number;
+    byCondition: Record<SimulatedPurchaseDto["condition"], number>;
+    bySource: Record<PurchaseSource, number>;
+    byUniversity: Record<
+      University,
+      {
+        sampleSize: number;
+        simulatedPurchaseParticipants: number;
+        observedIntentRate: number;
+      }
+    >;
+  };
   participants: PilotReportParticipant[];
 };
 
