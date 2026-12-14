@@ -90,18 +90,24 @@ function isLoopbackHostname(hostname: string) {
 }
 
 /** Resolves only a plain HTTP loopback origin; remote/cloud URLs are rejected. */
+
 export function resolveOllamaUrl(value?: string): string | null {
   const candidate = value?.trim() || DEFAULT_OLLAMA_URL;
   let url: URL;
+
   try {
     url = new URL(candidate);
   } catch {
     return null;
   }
 
+  const isAllowedHost =
+    isLoopbackHostname(url.hostname) ||
+    url.origin === "http://ollama.railway.internal:11434";
+
   if (
     url.protocol !== "http:" ||
-    !isLoopbackHostname(url.hostname) ||
+    !isAllowedHost ||
     url.username ||
     url.password ||
     (url.pathname !== "/" && url.pathname !== "") ||
@@ -113,6 +119,7 @@ export function resolveOllamaUrl(value?: string): string | null {
 
   return url.origin;
 }
+
 
 export function createOllamaRecommendationClientCore(
   baseUrl: string,
@@ -168,6 +175,7 @@ export function createOllamaRecommendationClientCore(
               temperature: 0,
               num_ctx: 4096,
               num_predict: 70,
+              num_thread: 4,
               seed: 42,
             },
             keep_alive: "2m",

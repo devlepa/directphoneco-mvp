@@ -162,18 +162,33 @@ function hasExplicitProductReference(value: string) {
   );
 }
 
-function contextualQuestion(request: CatalogAssistantRequest) {
-  if (hasExplicitProductReference(request.message)) return request.message;
 
-  const previousProductQuestion = [...request.history]
-    .reverse()
-    .find(
-      (message) =>
-        message.role === "user" && hasExplicitProductReference(message.content),
-    );
-  return previousProductQuestion
-    ? `${previousProductQuestion.content} ${request.message}`
-    : request.message;
+function isProductFollowUp(value: string) {
+  const text = normalize(value).replace(/^[¿¡]+/u, "");
+
+  return /^(?:y\s+)?(?:cuanto cuesta\b|cuanto vale\b|que precio\b|que capacidad\b|que garantia\b|tiene garantia\b|es nuevo\b|es usado\b|esta disponible\b|ese\b|esa\b|esos\b|de \d+\s*gb\b)/u.test(text);
+}
+
+function contextualQuestion(request: CatalogAssistantRequest) {
+  if (hasExplicitProductReference(request.message)) {
+    return request.message;
+  }
+
+  if (!isProductFollowUp(request.message)) {
+    return request.message;
+  }
+
+  for (const message of [...request.history].reverse()) {
+    if (message.role !== "user") continue;
+
+    if (hasExplicitProductReference(message.content)) {
+      return `${message.content} ${request.message}`;
+    }
+
+    if (!isProductFollowUp(message.content)) break;
+  }
+
+  return request.message;
 }
 
 function extractBudgetCeiling(value: string) {
@@ -391,6 +406,28 @@ function deterministicFallback(
       answer:
         "Deja de usar y cargar el equipo. Aléjalo de fuentes de calor y busca una evaluación técnica presencial segura; el chat no puede confirmar un diagnóstico.",
       includeProductLinks: false,
+    };
+  }
+
+  if (
+    /^(?:no\s+)?(?:muchas\s+)?(?:gracias|gracais|grasias|grcias|gracis)[.!?¿¡,\s]*$/u
+      .test(normalizedQuestion)
+  ) {
+    return {
+      answer: "¡Con gusto! Estoy aquí si necesitas algo más.",
+      includeProductLinks: false,
+      allowLlmRewrite: false,
+    };
+  }
+
+  if (
+    /^(?:otra cosa|otro tema|otra pregunta|algo mas)[.!?¿¡,\s]*$/u
+      .test(normalizedQuestion)
+  ) {
+    return {
+      answer: "Claro, cuéntame. ¿En qué puedo ayudarte?",
+      includeProductLinks: false,
+      allowLlmRewrite: false,
     };
   }
 
@@ -819,6 +856,7 @@ export async function answerCatalogAssistant(
           temperature: 0,
           num_ctx: 3072,
           num_predict: 140,
+          num_thread: 4,
           repeat_penalty: 1.15,
           seed: 42,
         },
